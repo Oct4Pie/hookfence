@@ -1,0 +1,7 @@
+/target/
+/.local/
+**/.terraform/
+*.tfstate*
+*.tfplan
+.env
+__pycache__/
