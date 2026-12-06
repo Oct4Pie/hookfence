@@ -9,7 +9,7 @@ public record RelaySettings(String tenantKeys, String adminKey, boolean apiEnabl
                             int maxAttempts, int disableAfter, boolean allowPrivateHttp,
                             boolean kafkaEnabled, String kafkaTopic) {
     public RelaySettings {
-        if (workers < 0 || pollMs < 1 || timeout.toMillis() < 1 || lease.compareTo(timeout) <= 0
+        if (workers < 0 || pollMs < 1 || timeout.toMillis() < 1 || lease.toMillis() <= timeout.toMillis()
                 || initialBackoff.toMillis() < 1 || maxBackoff.compareTo(initialBackoff) < 0
                 || maxAttempts < 1 || disableAfter < 1) {
             throw new IllegalArgumentException("Invalid relay worker settings");

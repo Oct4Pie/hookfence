@@ -51,6 +51,17 @@ class DeliveryPolicyTest {
     }
 
     @Test
+    void leaseMustExceedTimeoutAtDatabasePrecision() {
+        Duration timeout = Duration.ofMillis(50);
+        assertThatThrownBy(() -> new RelaySettings("", "", false, 1, 100, timeout.plusNanos(999_999), timeout,
+                Duration.ofSeconds(1), Duration.ofSeconds(3), 3, 3, false, false, ""))
+                .isInstanceOf(IllegalArgumentException.class);
+        var valid = new RelaySettings("", "", false, 1, 100, timeout.plusMillis(1), timeout,
+                Duration.ofSeconds(1), Duration.ofSeconds(3), 3, 3, false, false, "");
+        assertThat(valid.lease().toMillis()).isEqualTo(51);
+    }
+
+    @Test
     void productionRejectsPrivateLiteralsAndPlainHttp() {
         var settings = new RelaySettings("", "", true, 1, 100, Duration.ofSeconds(10), Duration.ofSeconds(1),
                 Duration.ofSeconds(1), Duration.ofSeconds(3), 3, 3, false, false, "");

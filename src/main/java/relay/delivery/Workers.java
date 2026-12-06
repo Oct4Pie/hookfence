@@ -130,7 +130,7 @@ public class Workers implements SmartLifecycle {
             return;
         }
         if (!queue.canSend(job, settings.timeout())) {
-            queue.defer(job, Duration.ZERO);
+            queue.defer(job, Duration.ofMillis(settings.pollMs()));
             return;
         }
         if (job.attempts() > 1) {
