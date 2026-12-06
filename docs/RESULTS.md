@@ -8,44 +8,46 @@ The isolated Compose stack used one API process, one worker process with four wo
 
 | Offered events/sec | Accepted events/sec | Accepted and delivered | Receiver duplicate requests | p50 | p95 | p99 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 100.00 | 3,000 | 0 | 46.65 ms | 95.12 ms | 101.59 ms |
-| 200 | 199.98 | 6,000 | 0 | 27.04 ms | 91.71 ms | 115.86 ms |
+| 100 | 99.99 | 3,000 | 0 | 41.31 ms | 100.59 ms | 130.03 ms |
+| 200 | 199.88 | 6,000 | 0 | 34.74 ms | 380.76 ms | 550.12 ms |
 
-Both runs had zero API errors. PostgreSQL recorded every benchmark job as `SUCCEEDED` with one attempt. The lower median at the higher rate occurred during these two samples. A separate run overlapping test and build activity reached 7.56 s p99 at 100 offered events/sec. The cause of that tail remains unmeasured.
+Both runs had zero API errors. PostgreSQL recorded every benchmark job as `SUCCEEDED` with one attempt. The higher offered rate saw a longer tail, even though its median was lower in this sample. The Docker stack was isolated by project on a shared machine. The measured runs did not overlap this repository’s test or image builds.
 
-To reproduce with an isolated Compose project, run from the repository root.
+To reproduce, start the demo and copy the printed project name into `project`.
 
 ```sh
-export RELAY_API_PORT=28080 RELAY_METRICS_PORT=28081 RELAY_WORKER_METRICS_PORT=28082 RELAY_RECEIVER_PORT=28090
-docker compose -p webhook-relay-bench up --build --wait
-python3 scripts/load.py --api http://127.0.0.1:28080 --receiver http://127.0.0.1:28090 --rate 50 --seconds 8
-python3 scripts/load.py --api http://127.0.0.1:28080 --receiver http://127.0.0.1:28090 --rate 100 --seconds 30
-python3 scripts/load.py --api http://127.0.0.1:28080 --receiver http://127.0.0.1:28090 --rate 200 --seconds 30
-docker compose -p webhook-relay-bench exec -T postgres psql -U relay -d relay -Atc \
+scripts/run-demo.sh
+project=REPLACE_WITH_PRINTED_PROJECT
+api="http://$(docker compose --project-name "$project" port api 8080)"
+receiver="http://$(docker compose --project-name "$project" port receiver 8090)"
+python3 scripts/load.py --api "$api" --receiver "$receiver" --rate 50 --seconds 8
+python3 scripts/load.py --api "$api" --receiver "$receiver" --rate 100 --seconds 30
+python3 scripts/load.py --api "$api" --receiver "$receiver" --rate 200 --seconds 30
+docker compose --project-name "$project" exec -T postgres psql -U relay -d relay -Atc \
   "SELECT e.event_type,d.state,count(*),max(d.attempts) FROM delivery d JOIN event e ON d.event_id=e.id GROUP BY e.event_type,d.state"
-docker compose -p webhook-relay-bench stop
+docker compose --project-name "$project" down --volumes
 ```
 
 ## Application tests
 
-Both runs used `scripts/test.sh` on the hardware above. The second pass built from an empty Maven output directory. Integration ran with Testcontainers, PostgreSQL 16, Redis 7, Kafka 3.9.1, the Python receiver, and the packaged Java worker.
+The application runner uses real PostgreSQL 16, Redis 7, Kafka 3.9.1, the Python receiver, and the packaged Java worker in Testcontainers.
 
-| JUnit suite | First pass | Second pass |
+| JUnit suite | Second pass | Third pass |
 | --- | ---: | ---: |
-| Unit | 3 | 4 |
-| PostgreSQL queue integration | 0 | 6 |
-| End-to-end integration | 8 | 17 |
-| **Total** | **11** | **27** |
+| Unit | 4 | 5 |
+| PostgreSQL queue integration | 6 | 6 |
+| End-to-end integration | 17 | 23 |
+| **Total** | **27** | **34** |
 
-Both measured runs passed with zero failures or skips. The Python and Node receiver signature examples also passed and are outside the JUnit count. Line and branch coverage were not measured.
+The third-pass run passed with zero failures or skips. The Python and Node signature checks also passed and are outside the JUnit count. Line and branch coverage were not measured.
 
 ## Failure behavior
 - Sending 100 concurrent requests with the same key produced one event row and one delivery job.
 - The receiver returned HTTP 500 three times. Attempt history showed each retry in its scheduled jitter band, no start before its scheduled retry time, and a terminal dead-letter state.
 - Killing the worker after the receiver recorded an effect produced two requests with the same delivery ID, one deduplicated request, and one effect. The replacement worker recorded success.
 - A forced PostgreSQL failure held back the Kafka consumer offset. After recovery it advanced, and a later record with the same key reused the accepted event.
-- The optional Compose Kafka profile delivered one broker-published event with one receiver request and a succeeded job.
+- The earlier Compose Kafka smoke run delivered one broker-published event with one receiver request and a succeeded job. The third-pass integration suite also sends LZ4 and Snappy records.
 - The final kind run recorded success for all 48 jobs and zero duplicate receiver requests. The external queue metric increased worker replicas from one to five.
-- Helm lint and Kubernetes schema validation passed locally. Terraform formatting, TFLint, and validation passed with AWS provider 6.75.0. The GitHub Actions workflow passed actionlint locally.
+- Helm lint and Kubernetes schema validation passed locally. Terraform formatting, TFLint, validation, and a mocked plan test for RDS TLS passed with AWS provider 6.75.0. The GitHub Actions workflow passed actionlint locally.
 
 AWS and VPS deployment, cloud failover, long-running throughput, and maximum capacity are not yet measured. [Commands and follow-up](NEXT_STEPS.md)

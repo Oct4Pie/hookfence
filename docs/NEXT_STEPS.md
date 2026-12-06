@@ -68,11 +68,26 @@ curl -fsS "https://${RELAY_HOST}/v3/api-docs" >/dev/null
 curl -fsS -H "X-API-Key: ${RELAY_ADMIN_KEY}" "https://${RELAY_HOST}/deliveries?limit=1"
 ```
 
-Before a live rollout, use a public HTTPS test receiver under your control. Create a subscription through the API, post an event, and check its attempt history in the admin page. Keep ports for DB, Redis, and Actuator private.
+Before a live rollout, use a public HTTPS test receiver under your control. Set `RELAY_SMOKE_TENANT` to a tenant name and `RELAY_SMOKE_RECEIVER` to that receiver URL. These commands require `jq`.
+
+```sh
+run="smoke-$(date +%s)"
+jq -n --arg url "$RELAY_SMOKE_RECEIVER" --arg run "$run" \
+  '{url:$url, enabled:true, ratePerSecond:10, subscriptions:[$run]}' |
+  curl -fsS "https://${RELAY_HOST}/endpoints?tenant=${RELAY_SMOKE_TENANT}" \
+    -H "X-API-Key: ${RELAY_ADMIN_KEY}" -H 'Content-Type: application/json' --data-binary @-
+event_id=$(jq -n --arg tenant "$RELAY_SMOKE_TENANT" --arg run "$run" \
+  '{tenant:$tenant, eventType:$run, payload:{smoke:true}}' |
+  curl -fsS "https://${RELAY_HOST}/events" -H "X-API-Key: ${RELAY_ADMIN_KEY}" \
+    -H 'Content-Type: application/json' -H "Idempotency-Key: $run" --data-binary @- | jq -er .id)
+curl -fsS "https://${RELAY_HOST}/deliveries?eventId=$event_id" -H "X-API-Key: ${RELAY_ADMIN_KEY}"
+```
+
+Repeat the final GET until the delivery is terminal. Check its attempt history and the receipt on the test receiver, then delete the smoke subscription with `DELETE /endpoints/{id}?tenant=...`. Keep ports for DB, Redis, and Actuator private.
 
 ## Deploy ECS and RDS when authorized
 
-AWS deployment, cost, and failover are not yet measured. The project currently uses offline Terraform checks against the locked AWS provider. The following commands are for an authorized deployment in a separate session, using a private state backend configured for that deployment. Supply an existing image compatible with Linux x86-64 Fargate, an ACM certificate ARN in the region, and an existing Secrets Manager JSON secret with `tenantKeys` and `adminKey`. Use the AWS-managed Secrets Manager encryption key or add execution-role KMS access before using a customer-managed key.
+AWS deployment, cost, and failover are not yet measured. The project currently uses offline Terraform checks against the locked AWS provider. The following commands are for an authorized deployment in a separate session, using a private state backend configured for that deployment. Supply an existing image built from this project’s Dockerfile for Linux x86-64 Fargate, an ACM certificate ARN in the region, and an existing Secrets Manager JSON secret with `tenantKeys` and `adminKey`. Use the AWS-managed Secrets Manager encryption key or add execution-role KMS access before using a customer-managed key.
 
 ```sh
 export TF_VAR_region=us-west-2
@@ -85,7 +100,15 @@ terraform -chdir=infra/aws apply relay.tfplan
 terraform -chdir=infra/aws output
 ```
 
-Create a DNS alias to the printed ALB endpoint for the certificate hostname. Use the same HTTPS API smoke commands as for k3s. RDS is deletion protected. Plan a final snapshot and confirm its name before a later decommission. Split Flyway and runtime privileges, supply the RDS CA with JDBC `sslmode=verify-full`, scope task egress, add stronger key and signing-secret rotation, and add ECS scrape/alert wiring before a customer rollout. The reference stack uses one NAT gateway and RDS in a single availability zone. Test managed-service failure and recovery before choosing a customer service-level objective.
+Create a DNS alias to the printed ALB endpoint for the certificate hostname. Use the same HTTPS API smoke commands as for k3s. RDS is deletion protected. Plan a final snapshot and confirm its name before a later decommission. The image includes the [AWS RDS trust bundle](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html) used by JDBC `sslmode=verify-full`. Keep it current with the public download below and rebuild the image when AWS changes trust roots. Split Flyway and runtime privileges, scope task egress, add stronger key and signing-secret rotation, and add ECS scrape/alert wiring before a customer rollout. The reference stack uses one NAT gateway and RDS in a single availability zone. Test managed-service failure and recovery before choosing a customer service-level objective.
+
+Update the public certificate bundle and check the AWS configuration locally.
+
+```sh
+curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o infra/aws/rds-ca.pem
+terraform -chdir=infra/aws init -backend=false -input=false -lockfile=readonly
+terraform -chdir=infra/aws test
+```
 
 ## Measure longer runs and failure modes
 
@@ -104,3 +127,15 @@ docker compose exec -T postgres psql -U relay -d relay -c \
 To exercise a Redis outage locally while publishing, stop Redis in a separate shell with `docker compose stop redis`, then restart it with `docker compose start redis`. Inspect logs, queue depth, and attempt history while the backlog drains. The full duration of a day-long receiver outage is not yet measured. Model it with the receiver's `?status=500` route and a low-rate healthy subscription beside it, recording each subscription's delivery latency and final states.
 
 Before sizing production, add retention for event payloads and attempts, test long-lived parked queues, and instrument oldest due age and parked counts. Define a hold-and-repair procedure for malformed Kafka messages, including who can advance an offset when a record is irrecoverable.
+
+## Close the Spring Framework audit findings
+
+The project uses Spring Boot 3 as specified in the brief. Before a customer rollout, plan either an upgrade to a Boot release that supplies a patched Spring Framework 7 or a licensed patch for Spring Framework 6.2. After updating the platform, run the dependency and application checks below. Recheck the browser's CSRF-protected replay and the generated OpenAPI because the Boot major upgrade also changes the web stack.
+
+```sh
+scripts/audit-dependencies.sh
+scripts/test.sh
+actionlint
+```
+
+The current scanned paths and advisory links are in the [review findings](REVIEW_GUIDE.md#review-findings).
