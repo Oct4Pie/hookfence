@@ -30,3 +30,24 @@ Workers sign `timestamp.delivery-id.raw-body` with HMAC-SHA256. The request carr
 ## Alternatives and growth
 
 Sending synchronously couples publisher latency and availability to every receiver. A broker as the delivery queue would add a cross-system acceptance problem and require separate storage for leases, delayed retries, history, filtering, and replay. Keep delivery in PostgreSQL until queue churn and database contention threaten the application despite query tuning, retention, and workload isolation. Kafka is useful when independent consumers need a retained event stream. SQS is useful when managed queue scaling and operational isolation outweigh SQL visibility and transactional enqueue. Both still require receiver deduplication and a strategy for bridging the database commit to the broker.
+
+## Transaction and concurrency details
+
+Spring Data JPA manages endpoints and their subscription collections. The queue and ingest paths use Spring's JdbcClient through the same data source and transaction manager. SQL keeps conflict handling, lock scope, and database time visible.
+
+- The losing event insert waits for the winner to commit or abort. A subsequent READ COMMITTED statement sees the winner's result. A failure writing the initial jobs rolls the event back. Both HTTP and Kafka call the same proxied acceptance method.
+- Claim locks only the delivery row and commits the lease, token, expiry, and attempt reservation together. Quota denial defers the job and removes the reservation. An expired reservation is recorded as `LEASE_EXPIRED` because the receiver may have seen it. A sweeper dead-letters expired jobs whose attempt budget is exhausted and cancels jobs for deleted endpoints.
+- Before starting HTTP, a worker checks that its token has enough lease time remaining for the configured deadline. Completion also requires the token and an unexpired lease. A process pause can still outlast these checks, which is why the receiver needs its own deduplication.
+- A 2xx status is sufficient for success when headers arrive. The worker aborts the receiver response body. Redis limits are one-second fixed windows using the Redis server clock. Bursts can straddle windows. Redis failure defers jobs without sending HTTP.
+- Backoff caps the initial delay doubled once per previous attempt at the configured maximum. The worker picks an integer millisecond delay uniformly between half the cap and the full cap. Attempt history stores the scheduled retry timestamp.
+- Endpoint health is updated in completion order. A success or explicit reenabling clears the failure streak. The endpoint version prevents an in-flight result for an old configuration from disabling a newly edited endpoint. Leases already acquired when an endpoint is disabled can still finish. An endpoint update affects jobs claimed after that change, including retries and replays.
+
+## Deployment boundaries
+
+Compose, Helm, and ECS run the API and workers as separate processes. In Kubernetes, Prometheus scrapes each replica through headless management services. The adapter exposes the maximum API gauge per namespace and Helm release because every API replica reads the same queue. The HPA targets a number of due jobs per worker replica. This signal excludes parked jobs, scheduled retries, and in-flight leases. Slow requests can keep workers busy even at low queue depth.
+
+Production mode uses HTTPS and filters non-public literal and DNS addresses at connection resolution. The client disables redirects, cookies, and automatic HTTP retries. Pair the application check with deployment egress rules appropriate to the network. The local receiver uses private HTTP and an in-memory deduplication set.
+
+Kafka is ingress only. Auto-commit is disabled. The listener acknowledges on the consumer thread after the acceptance proxy returns from the transaction. PostgreSQL's unique index handles redelivery if the broker misses that acknowledgment. A malformed message or permanent write failure blocks its partition so operators can account for any records they skip.
+
+Terraform sets up an HTTPS load balancer, Fargate, encrypted RDS storage, TLS connections to RDS and Redis, and references to Secrets Manager. API and database secret values stay out of Terraform state. The initial AWS design uses one NAT gateway, the RDS-managed master user, and fixed worker counts. The Helm deployment carries the Prometheus integration.
