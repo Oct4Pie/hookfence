@@ -76,3 +76,6 @@ jobs:
         with:
           name: relay-kind-logs
           path: ${{ runner.temp }}/relay-kind-logs
+      - name: Delete the local kind cluster
+        if: always()
+        run: kind delete cluster --name webhook-relay

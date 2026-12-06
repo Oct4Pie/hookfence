@@ -5,3 +5,15 @@
 *.tfplan
 .env
 __pycache__/
+/build/
+/dist/
+/node_modules/
+/.venv/
+/venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+/data/
+/datasets/
+/models/
+/weights/

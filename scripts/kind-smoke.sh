@@ -4,10 +4,10 @@ set -euo pipefail
 cluster=${KIND_CLUSTER:-webhook-relay}
 namespace=relay-system
 image=${RELAY_IMAGE:-webhook-relay:local}
-api_port=${KIND_API_PORT:-18080}
-receiver_port=${KIND_RECEIVER_PORT:-18090}
+api_log=".local/kind-$cluster-api.log"
+receiver_log=".local/kind-$cluster-receiver.log"
 mkdir -p .local
-export KUBECONFIG="${KUBECONFIG:-$PWD/.local/kind.yaml}"
+export KUBECONFIG="${KUBECONFIG:-$PWD/.local/kind-$cluster.yaml}"
 if ! kind get clusters | grep -Fxq "$cluster"; then
   kind create cluster --name "$cluster" --wait 120s
 fi
@@ -33,9 +33,27 @@ done
 "${helm_cluster[@]}" upgrade --install relay-adapter prometheus-adapter   --repo https://prometheus-community.github.io/helm-charts --version 5.4.2   -f deploy/kind/adapter-values.yaml --wait --timeout 180s
 "${kube[@]}" wait --for=condition=Available apiservice/v1beta1.external.metrics.k8s.io --timeout=90s
 
-"${kube[@]}" port-forward service/relay-api "$api_port:8080" > .local/kind-api.log 2>&1 &
+"${kube[@]}" port-forward --address 127.0.0.1 service/relay-api "${KIND_API_PORT:-}:8080" > "$api_log" 2>&1 &
 api_pid=$!
-"${kube[@]}" port-forward service/receiver "$receiver_port:8090" > .local/kind-receiver.log 2>&1 &
+"${kube[@]}" port-forward --address 127.0.0.1 service/receiver "${KIND_RECEIVER_PORT:-}:8090" > "$receiver_log" 2>&1 &
 receiver_pid=$!
 trap 'kill "$api_pid" "$receiver_pid" 2>/dev/null || true' EXIT
+forwarded_port() {
+  local port
+  for ((attempt = 0; attempt < 30; attempt++)); do
+    port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) ->.*/\1/p' "$1" | head -n 1)
+    if [[ -n $port ]]; then
+      printf '%s\n' "$port"
+      return
+    fi
+    if ! kill -0 "$2" 2>/dev/null; then
+      break
+    fi
+    sleep 1
+  done
+  cat "$1" >&2
+  return 1
+}
+api_port=$(forwarded_port "$api_log" "$api_pid")
+receiver_port=$(forwarded_port "$receiver_log" "$receiver_pid")
 python3 scripts/kind_probe.py "$api_port" "$receiver_port" "$cluster" "$namespace"
