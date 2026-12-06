@@ -459,6 +459,24 @@ class RelayIT {
     }
 
     @Test
+    void capsFixedLengthAndChunkedBodiesBeforeAcceptingAnEvent() throws Exception {
+        String prefix = "{\"eventType\":\"body-limit\",\"payload\":\"";
+        String suffix = "\"}";
+        String exact = prefix + "é".repeat((1024 * 1024 - prefix.length() - suffix.length()) / 2) + suffix;
+        exact += " ".repeat(1024 * 1024 - exact.getBytes(StandardCharsets.UTF_8).length);
+        String oversized = exact + " ";
+        String key = "body-limit";
+        assertThat(api("POST", "/events", KEY, oversized, key).statusCode()).isEqualTo(413);
+        var chunked = HttpRequest.newBuilder(URI.create(base() + "/events"))
+                .header("X-API-Key", KEY).header("Idempotency-Key", key).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofInputStream(() ->
+                        new java.io.ByteArrayInputStream(oversized.getBytes(StandardCharsets.UTF_8)))).build();
+        assertThat(HTTP.send(chunked, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(413);
+        assertThat(count("SELECT count(*) FROM event WHERE idempotency_key = 'body-limit'")).isZero();
+        assertThat(api("POST", "/events", KEY, exact, key).statusCode()).isEqualTo(202);
+    }
+
+    @Test
     void rejectsInvalidEndpointRatesAndPaginatesAtLimitBoundaries() throws Exception {
         String type = "page-boundaries";
         for (int invalid : List.of(0, 10001)) {
