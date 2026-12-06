@@ -459,6 +459,16 @@ class RelayIT {
     }
 
     @Test
+    void preservesExactJsonDecimalInTheStoredEvent() throws Exception {
+        String amount = "12345678901234567890.1234567890123456789";
+        String key = "decimal-payload";
+        String body = "{\"eventType\":\"payment\",\"payload\":{\"amount\":" + amount + "}}";
+        assertThat(api("POST", "/events", KEY, body, key).statusCode()).isEqualTo(202);
+        assertThat(sql.sql("SELECT payload->>'amount' FROM event WHERE idempotency_key = :key")
+                .param("key", key).query(String.class).single()).isEqualTo(amount);
+    }
+
+    @Test
     void capsFixedLengthAndChunkedBodiesBeforeAcceptingAnEvent() throws Exception {
         String prefix = "{\"eventType\":\"body-limit\",\"payload\":\"";
         String suffix = "\"}";
