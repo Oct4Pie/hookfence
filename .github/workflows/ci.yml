@@ -1,0 +1,69 @@
+name: Relay verification
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  application:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Java lint, type checks, Testcontainers and receiver signature examples
+        run: scripts/test.sh
+      - name: Check Python and shell scripts
+        run: |
+          python3 -m compileall -q scripts examples
+          for script in scripts/*.sh; do bash -n "$script"; done
+          node --check examples/verify.mjs
+  infrastructure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.15.8'
+      - uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: v0.59.1
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.1
+      - name: Install public Kubernetes binaries
+        run: |
+          mkdir -p "$RUNNER_TEMP/relay-bin"
+          curl -fsSL https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64 -o "$RUNNER_TEMP/relay-bin/kind"
+          curl -fsSL https://dl.k8s.io/release/v1.36.1/bin/linux/amd64/kubectl -o "$RUNNER_TEMP/relay-bin/kubectl"
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz |
+            tar -xz -C "$RUNNER_TEMP/relay-bin" kubeconform
+          chmod +x "$RUNNER_TEMP/relay-bin/"{kind,kubectl,kubeconform}
+          echo "$RUNNER_TEMP/relay-bin" >> "$GITHUB_PATH"
+      - name: Validate Terraform and Kubernetes without cloud credentials
+        run: |
+          terraform -chdir=infra/aws fmt -check -recursive
+          terraform -chdir=infra/aws init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=infra/aws validate
+          tflint --chdir=infra/aws
+          helm lint --strict deploy/helm/webhook-relay
+          helm template relay deploy/helm/webhook-relay |
+            kubeconform -strict -summary
+          kubeconform -strict -summary deploy/kind/dependencies.yaml deploy/kind/prometheus.yaml
+      - name: Deploy to local kind, deliver events and verify autoscaling
+        run: scripts/kind-smoke.sh
+      - name: Collect kind logs on failure
+        if: failure()
+        run: |
+          kind export logs "$RUNNER_TEMP/relay-kind-logs" --name webhook-relay || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: relay-kind-logs
+          path: ${{ runner.temp }}/relay-kind-logs

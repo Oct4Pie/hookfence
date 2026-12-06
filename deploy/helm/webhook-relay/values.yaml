@@ -7,6 +7,7 @@ existingSecret: webhook-relay-config
 api:
   replicas: 1
   kafkaEnabled: false
+  extraEnv: []
 worker:
   replicas: 1
   concurrency: 4
