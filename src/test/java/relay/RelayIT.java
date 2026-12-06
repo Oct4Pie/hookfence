@@ -352,6 +352,14 @@ class RelayIT {
         assertThat(attempts.get(1).get("outcome").asText()).isEqualTo("SUCCESS");
     }
 
+    @Test
+    void rejectsTrailingJsonAndLeavesTheKeyReusable() throws Exception {
+        String event = "{\"eventType\":\"trailing-json\",\"payload\":{}}";
+        assertThat(api("POST", "/events", KEY, event + " {}", "trailing-json").statusCode()).isEqualTo(400);
+        assertThat(count("SELECT count(*) FROM event WHERE idempotency_key = 'trailing-json'")).isZero();
+        assertThat(publish("trailing-json", "corrected").get("eventType").asText()).isEqualTo("corrected");
+    }
+
     private static GenericContainer<?> newWorker() {
         return new GenericContainer<>("eclipse-temurin:21-jre")
                 .withNetwork(NETWORK).withExposedPorts(8081)
