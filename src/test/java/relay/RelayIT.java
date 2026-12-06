@@ -80,6 +80,8 @@ class RelayIT {
 
     @Container
     static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:3.9.1")
+            // The container can try to execute its generated launcher while Docker is still copying it.
+            .withStartupAttempts(3)
             .withEnv("KAFKA_NUM_PARTITIONS", "1");
 
     @Container
