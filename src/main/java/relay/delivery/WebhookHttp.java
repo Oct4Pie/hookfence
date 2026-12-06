@@ -14,9 +14,11 @@ import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.ManagedHttpClientConnectionFactory;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.config.Http1Config;
 import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.apache.hc.core5.util.Timeout;
 import org.springframework.stereotype.Component;
@@ -37,7 +39,10 @@ public class WebhookHttp {
         this.policy = policy;
         deadlines.setRemoveOnCancelPolicy(true);
         Timeout timeout = Timeout.ofMilliseconds(settings.timeout().toMillis());
+        var http1 = Http1Config.custom().setMaxHeaderCount(64).setMaxLineLength(8192).build();
+        var connections = ManagedHttpClientConnectionFactory.builder().http1Config(http1).build();
         var manager = PoolingHttpClientConnectionManagerBuilder.create()
+                .setConnectionFactory(connections)
                 .setMaxConnTotal(Math.max(1, settings.workers()))
                 .setMaxConnPerRoute(Math.max(1, settings.workers()))
                 .setDefaultConnectionConfig(ConnectionConfig.custom()
@@ -56,7 +61,8 @@ public class WebhookHttp {
         client = HttpClients.custom().setConnectionManager(manager)
                 .setDefaultRequestConfig(RequestConfig.custom().setResponseTimeout(timeout)
                         .setConnectionRequestTimeout(timeout).build())
-                .disableRedirectHandling().disableAutomaticRetries().disableCookieManagement().build();
+                .disableRedirectHandling().disableAutomaticRetries().disableCookieManagement()
+                .disableContentCompression().build();
     }
 
     public Outcome send(Job job) {

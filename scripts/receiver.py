@@ -14,13 +14,15 @@ lock = threading.Lock()
 class Receiver(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def reply(self, status, value, body_delay=0, location=None):
+    def reply(self, status, value, body_delay=0, location=None, header_count=0):
         body = json.dumps(value).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         if location is not None:
             self.send_header("Location", location)
+        for index in range(header_count):
+            self.send_header(f"X-Fixture-{index}", "value")
         self.end_headers()
         if body_delay:
             time.sleep(body_delay)
@@ -83,7 +85,8 @@ class Receiver(BaseHTTPRequestHandler):
             time.sleep(hold)
         try:
             location = "/hook/redirect-destination" if "redirect" in options else None
-            self.reply(status, {}, float(options.get("slowBody", [0])[0]), location)
+            self.reply(status, {}, float(options.get("slowBody", [0])[0]), location,
+                       int(options.get("headers", [0])[0]))
         except (BrokenPipeError, ConnectionResetError):
             pass
 

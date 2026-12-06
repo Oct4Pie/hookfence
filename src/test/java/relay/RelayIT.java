@@ -573,6 +573,21 @@ class RelayIT {
     }
 
     @Test
+    void boundsReceiverHeadersAndContinuesDeliveringHealthyJobs() throws Exception {
+        endpoint("many-headers?headers=64", "many-headers", 100, true);
+        String event = publish("many-headers", "many-headers").get("id").asText();
+        String delivery = awaitDelivery(event, "DEAD");
+        var attempts = json(api("GET", "/deliveries/" + delivery + "/attempts", KEY, null, null), 200);
+        assertThat(attempts).hasSize(3);
+        assertThat(attempts).allSatisfy(attempt -> {
+            assertThat(attempt.get("outcome").asText()).isEqualTo("IO_ERROR");
+            assertThat(attempt.get("responseCode").isNull()).isTrue();
+        });
+        endpoint("normal-headers", "normal-headers", 100, true);
+        awaitDelivery(publish("normal-headers", "normal-headers").get("id").asText(), "SUCCEEDED");
+    }
+
+    @Test
     void redirectResponseIsRetriedWithoutSendingToLocation() throws Exception {
         endpoint("redirect?status=307&redirect=1", "redirect", 100, true);
         String event = publish("redirect", "redirect").get("id").asText();
