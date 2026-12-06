@@ -69,10 +69,9 @@ services:
       timeout: 2s
       retries: 20
   receiver:
-    image: python:3.13-slim
-    command: ["python", "/fixture/receiver.py"]
-    volumes:
-      - ./scripts/receiver.py:/fixture/receiver.py:ro
+    build:
+      context: .
+      target: receiver
     ports:
       - "127.0.0.1:${RELAY_RECEIVER_PORT:-8090}:8090"
     healthcheck:

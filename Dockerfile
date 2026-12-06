@@ -1,3 +1,8 @@
+FROM python:3.13-slim AS receiver
+WORKDIR /fixture
+COPY scripts/receiver.py receiver.py
+CMD ["python", "/fixture/receiver.py"]
+
 FROM maven:3.9.11-eclipse-temurin-21 AS build
 WORKDIR /src
 COPY pom.xml checkstyle.xml ./

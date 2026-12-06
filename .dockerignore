@@ -10,3 +10,6 @@ infra/*
 !infra/aws/
 infra/aws/*
 !infra/aws/rds-ca.pem
+!scripts/
+scripts/*
+!scripts/receiver.py

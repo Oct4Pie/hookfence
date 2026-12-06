@@ -16,7 +16,10 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-"${compose[@]}" up --build --wait
+if ! "${compose[@]}" up --build --wait; then
+  "${compose[@]}" logs --tail 30 >&2 || true
+  exit 1
+fi
 api_address=$("${compose[@]}" port api 8080)
 receiver_address=$("${compose[@]}" port receiver 8090)
 RELAY_API_PORT="${api_address##*:}" RELAY_RECEIVER_PORT="${receiver_address##*:}" scripts/demo.sh
