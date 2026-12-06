@@ -1,4 +1,5 @@
 """Local receiver fixture with controllable failures and in-memory idempotency."""
+import base64
 import json
 import threading
 import time
@@ -13,11 +14,13 @@ lock = threading.Lock()
 class Receiver(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def reply(self, status, value, body_delay=0):
+    def reply(self, status, value, body_delay=0, location=None):
         body = json.dumps(value).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        if location is not None:
+            self.send_header("Location", location)
         self.end_headers()
         if body_delay:
             time.sleep(body_delay)
@@ -38,6 +41,7 @@ class Receiver(BaseHTTPRequestHandler):
                     "latencyMs": list(stats.get("latencyMs", {}).values()),
                     "arrivals": list(stats.get("arrivals", [])),
                     "ids": list(stats.get("latencyMs", {})),
+                    "captured": list(stats.get("captured", [])),
                 }
             self.reply(200, result)
         else:
@@ -54,12 +58,20 @@ class Receiver(BaseHTTPRequestHandler):
         first_hold = float(options.get("firstHold", [0])[0])
         every_hold = float(options.get("hold", [0])[0])
         delivery_id = self.headers["Webhook-Id"]
-        event = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw_body = self.rfile.read(int(self.headers["Content-Length"]))
+        event = json.loads(raw_body)
         now = time.time()
         with lock:
             stats = records.setdefault(name, {"latencyMs": {}, "duplicates": 0, "arrivals": []})
             first = not stats["arrivals"]
             stats["arrivals"].append(now)
+            if "capture" in options:
+                stats.setdefault("captured", []).append({
+                    "id": delivery_id,
+                    "timestamp": self.headers["Webhook-Timestamp"],
+                    "signature": self.headers["Webhook-Signature"],
+                    "body": base64.b64encode(raw_body).decode("ascii"),
+                })
             if 200 <= status < 300:
                 if delivery_id in stats["latencyMs"]:
                     stats["duplicates"] += 1
@@ -70,7 +82,8 @@ class Receiver(BaseHTTPRequestHandler):
         if hold:
             time.sleep(hold)
         try:
-            self.reply(status, {}, float(options.get("slowBody", [0])[0]))
+            location = "/hook/redirect-destination" if "redirect" in options else None
+            self.reply(status, {}, float(options.get("slowBody", [0])[0]), location)
         except (BrokenPipeError, ConnectionResetError):
             pass
 

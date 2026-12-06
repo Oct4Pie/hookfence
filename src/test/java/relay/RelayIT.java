@@ -15,14 +15,19 @@ import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
@@ -37,6 +42,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.DockerClientFactory;
@@ -51,6 +58,7 @@ import org.testcontainers.utility.MountableFile;
 
 @Testcontainers
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class RelayIT {
     private static final Network NETWORK = Network.newNetwork();
@@ -105,6 +113,9 @@ class RelayIT {
 
     @Autowired
     JdbcClient sql;
+
+    @Autowired
+    KafkaListenerEndpointRegistry listeners;
 
     @BeforeAll
     static void startWorker() {
@@ -253,9 +264,7 @@ class RelayIT {
         try (var admin = Admin.create(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()));
              var producer = new KafkaProducer<>(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()),
                      new StringSerializer(), new StringSerializer())) {
-            if (!admin.listTopics().names().get(10, TimeUnit.SECONDS).contains(TOPIC)) {
-                admin.createTopics(java.util.List.of(new NewTopic(TOPIC, 1, (short) 1))).all().get(10, TimeUnit.SECONDS);
-            }
+            ensureTopic(admin);
             // The sequence advances on each insert attempt even when the transaction rolls back.
             sql.sql("CREATE SEQUENCE ingest_probe").update();
             sql.sql("""
@@ -358,6 +367,259 @@ class RelayIT {
         assertThat(api("POST", "/events", KEY, event + " {}", "trailing-json").statusCode()).isEqualTo(400);
         assertThat(count("SELECT count(*) FROM event WHERE idempotency_key = 'trailing-json'")).isZero();
         assertThat(publish("trailing-json", "corrected").get("eventType").asText()).isEqualTo("corrected");
+    }
+
+    @Test
+    void duplicateKeepsOriginalPayloadAndJobsAfterSubscriptionsChangeAndJobIsReplayed() throws Exception {
+        String type = "snapshot";
+        String endpoint = endpoint("snapshot-first", type, 100, true);
+        var original = publish("snapshot-key", type);
+        String event = original.get("id").asText();
+        String delivery = awaitDelivery(event, "SUCCEEDED");
+
+        endpoint("snapshot-second", type, 100, false);
+        endpoint("snapshot-third", type, 100, false);
+        json(api("PUT", "/endpoints/" + endpoint, KEY, endpointBody("snapshot-first", "unsubscribed", 100, false), null),
+                200);
+        var replay = json(api("POST", "/deliveries/" + delivery + "/replay", KEY, null, null), 202);
+        assertThat(replay.get("eventId").asText()).isEqualTo(event);
+        assertThat(replay.get("id").asText()).isNotEqualTo(delivery);
+
+        var duplicate = json(api("POST", "/events", KEY, """
+                {"eventType":"snapshot","payload":{"changed":true}}
+                """, "snapshot-key"), 202);
+        assertThat(duplicate).isEqualTo(original);
+        assertThat(original.get("deliveryCount").asInt()).isOne();
+        assertThat(sql.sql("SELECT payload::text FROM event WHERE id = :id")
+                .param("id", UUID.fromString(event)).query(String.class).single()).isEqualTo("{\"test\": true}");
+        var jobs = json(api("GET", "/deliveries?eventId=" + event, KEY, null, null), 200);
+        assertThat(jobs).hasSize(2).allSatisfy(job -> assertThat(job.get("endpointId").asText()).isEqualTo(endpoint));
+    }
+
+    @Test
+    void tenantCannotListOrMutateForeignResourcesAndIdempotencyKeysAreTenantScoped() throws Exception {
+        String type = "isolation";
+        String endpoint = endpoint("isolation", type, 1, false);
+        String endpointPath = "/endpoints/" + endpoint;
+        String original = publish("shared-tenant-key", type).get("id").asText();
+        String ownJob = awaitDelivery(original, "PENDING");
+        String jobPath = "/deliveries/" + ownJob;
+
+        String other = "other-test";
+        var foreign = json(api("POST", "/events", other, """
+                {"eventType":"isolation","payload":{"other":true}}
+                """, "shared-tenant-key"), 202);
+        assertThat(foreign.get("id").asText()).isNotEqualTo(original);
+        assertThat(foreign.get("deliveryCount").asInt()).isZero();
+        assertThat(json(api("GET", "/endpoints", other, null, null), 200)).isEmpty();
+        assertThat(json(api("GET", "/deliveries?endpointId=" + endpoint, other, null, null), 200)).isEmpty();
+        assertThat(json(api("GET", "/deliveries?eventId=" + original, other, null, null), 200)).isEmpty();
+        assertThat(api("GET", "/deliveries?tenant=demo", other, null, null).statusCode()).isEqualTo(403);
+        assertThat(api("GET", jobPath + "/attempts?tenant=demo", other, null, null).statusCode()).isEqualTo(403);
+        assertThat(api("PUT", endpointPath, other, endpointBody("isolation", type, 100, true), null)
+                .statusCode()).isEqualTo(404);
+        assertThat(api("DELETE", endpointPath, other, null, null).statusCode()).isEqualTo(404);
+        assertThat(api("POST", jobPath + "/replay", other, null, null).statusCode()).isEqualTo(404);
+        assertThat(api("POST", jobPath + "/replay", KEY, null, null).statusCode()).isEqualTo(409);
+        assertThat(api("GET", "/admin", KEY, null, null).statusCode()).isEqualTo(401);
+
+        var untouched = json(api("GET", endpointPath, KEY, null, null), 200);
+        assertThat(untouched.get("enabled").asBoolean()).isFalse();
+        assertThat(untouched.get("ratePerSecond").asInt()).isOne();
+        assertThat(untouched.has("signingSecret")).isFalse();
+        assertThat(json(api("GET", "/deliveries?eventId=" + original, ADMIN, null, null), 200)).hasSize(1);
+        assertThat(json(api("GET", "/deliveries?eventId=" + original + "&tenant=other", ADMIN, null, null), 200)).isEmpty();
+
+        assertThat(api("DELETE", endpointPath, KEY, null, null).statusCode()).isEqualTo(204);
+        assertThat(awaitDelivery(original, "CANCELLED")).isEqualTo(ownJob);
+        assertThat(api("POST", jobPath + "/replay", KEY, null, null).statusCode()).isEqualTo(409);
+        assertThat(json(api("GET", jobPath + "/attempts", KEY, null, null), 200)).isEmpty();
+    }
+
+    @Test
+    void rejectsInvalidPublishRequestsWithoutReservingKeysAndAcceptsSizeLimits() throws Exception {
+        String valid = "{\"eventType\":\"validation\",\"payload\":{}}";
+        assertThat(api("POST", "/events", KEY, valid, null).statusCode()).isEqualTo(400);
+        assertThat(api("POST", "/events", KEY, valid, "").statusCode()).isEqualTo(400);
+        assertThat(api("POST", "/events", KEY, valid, "k".repeat(201)).statusCode()).isEqualTo(400);
+        for (String body : List.of("{", "{\"eventType\":\"validation\"}",
+                "{\"eventType\":\" \",\"payload\":{}}",
+                "{\"eventType\":\"" + "x".repeat(101) + "\",\"payload\":{}}")) {
+            assertThat(api("POST", "/events", KEY, body, "validation-key").statusCode())
+                    .as("request body %s", body).isEqualTo(400);
+        }
+        assertThat(count("SELECT count(*) FROM event WHERE idempotency_key = 'validation-key'")).isZero();
+
+        String maxType = "x".repeat(100);
+        var accepted = publish("k".repeat(200), maxType);
+        assertThat(accepted.get("eventType").asText()).isEqualTo(maxType);
+        assertThat(accepted.get("deliveryCount").asInt()).isZero();
+    }
+
+    @Test
+    void rejectsInvalidEndpointRatesAndPaginatesAtLimitBoundaries() throws Exception {
+        String type = "page-boundaries";
+        for (int invalid : List.of(0, 10001)) {
+            assertThat(api("POST", "/endpoints", KEY, endpointBody("invalid-rate", type, invalid, false), null)
+                    .statusCode()).isEqualTo(400);
+        }
+        String first = endpoint("page-first", type, 1, false);
+        String second = endpoint("page-second", type, 10000, false);
+        String event = publish("page-boundaries", type).get("id").asText();
+        String path = "/deliveries?eventId=" + event + "&state=PENDING";
+        var all = json(api("GET", path + "&limit=200&offset=0", KEY, null, null), 200);
+        assertThat(all).hasSize(2);
+        assertThat(all).extracting(job -> job.get("endpointId").asText()).containsExactlyInAnyOrder(first, second);
+        for (int offset = 0; offset < 2; offset++) {
+            var page = json(api("GET", path + "&limit=1&offset=" + offset, KEY, null, null), 200);
+            assertThat(page).containsExactly(all.get(offset));
+        }
+        assertThat(json(api("GET", path + "&offset=100000", KEY, null, null), 200)).isEmpty();
+        for (String invalid : List.of("limit=0", "limit=201", "offset=-1", "offset=100001", "state=unknown")) {
+            assertThat(api("GET", "/deliveries?" + invalid, KEY, null, null).statusCode())
+                    .as("query %s", invalid).isEqualTo(400);
+        }
+    }
+
+    @Test
+    void redisCommandFailureDefersWithoutSendingAndDeliveryRecovers() throws Exception {
+        String target = "redis-recovery";
+        String endpoint = endpoint(target, target, 100, true);
+        String redisKey = "relay:rate:" + endpoint;
+        // The Lua quota script expects a hash. This faults only this endpoint's real Redis command.
+        assertThat(REDIS.execInContainer("redis-cli", "SET", redisKey, "wrong-type").getStdout()).isEqualTo("OK\n");
+        String event;
+        try {
+            event = publish("redis-recovery", target).get("id").asText();
+            UUID eventId = UUID.fromString(event);
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+                assertThat(sql.sql("""
+                        SELECT count(*) FROM delivery
+                        WHERE event_id = :event AND state = 'PENDING' AND attempts = 0 AND due_at > created_at
+                        """).param("event", eventId).query(Long.class).single()).isOne();
+                assertThat(stats(target).get("requests").asInt()).isZero();
+            });
+        } finally {
+            assertThat(REDIS.execInContainer("redis-cli", "DEL", redisKey).getStdout()).isEqualTo("1\n");
+        }
+        String id = awaitDelivery(event, "SUCCEEDED");
+        var attempts = json(api("GET", "/deliveries/" + id + "/attempts", KEY, null, null), 200);
+        assertThat(attempts).singleElement().satisfies(attempt -> {
+            assertThat(attempt.get("number").asInt()).isOne();
+            assertThat(attempt.get("outcome").asText()).isEqualTo("SUCCESS");
+        });
+        assertThat(stats(target).get("requests").asInt()).isOne();
+    }
+
+    @Test
+    void signsRawUtf8BodyAndKeepsDeliveryIdWhenReceiverTimesOut() throws Exception {
+        String type = "wire";
+        var created = json(api("POST", "/endpoints", KEY,
+                endpointBody("wire?capture=1&firstHold=20", type, 100, true), null), 201);
+        String secret = created.get("signingSecret").asText();
+        var accepted = json(api("POST", "/events", KEY, """
+                {"eventType":"wire","payload":{"text":"café ☕"}}
+                """, "wire"), 202);
+        String event = accepted.get("id").asText();
+        String id = awaitDelivery(event, "SUCCEEDED");
+
+        var stats = stats("wire");
+        var captured = stats.get("captured");
+        assertThat(captured).hasSize(2);
+        assertThat(stats.get("sideEffects").asInt()).isOne();
+        assertThat(stats.get("duplicates").asInt()).isOne();
+        long firstTimestamp = captured.get(0).get("timestamp").asLong();
+        assertThat(captured.get(1).get("timestamp").asLong()).isGreaterThan(firstTimestamp);
+        for (int index = 0; index < captured.size(); index++) {
+            var request = captured.get(index);
+            long arrival = stats.get("arrivals").get(index).asLong();
+            assertThat(request.get("timestamp").asLong()).isBetween(arrival - 2, arrival);
+            assertThat(request.get("id").asText()).isEqualTo(id);
+            byte[] body = Base64.getDecoder().decode(request.get("body").asText());
+            var mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            mac.update((request.get("timestamp").asText() + "." + id + ".").getBytes(StandardCharsets.UTF_8));
+            assertThat(request.get("signature").asText()).isEqualTo("v1=" + HexFormat.of().formatHex(mac.doFinal(body)));
+            var payload = mapper.readTree(body);
+            assertThat(payload.get("id").asText()).isEqualTo(event);
+            assertThat(payload.get("tenant").asText()).isEqualTo("demo");
+            assertThat(payload.get("payload").get("text").asText()).isEqualTo("café ☕");
+        }
+        var attempts = json(api("GET", "/deliveries/" + id + "/attempts", KEY, null, null), 200);
+        assertThat(attempts).hasSize(2);
+        assertThat(attempts.get(0).get("responseCode").isNull()).isTrue();
+        assertThat(attempts.get(0).get("retryAt").isTextual()).isTrue();
+        assertThat(attempts.get(1).get("outcome").asText()).isEqualTo("SUCCESS");
+    }
+
+    @Test
+    void redirectResponseIsRetriedWithoutSendingToLocation() throws Exception {
+        endpoint("redirect?status=307&redirect=1", "redirect", 100, true);
+        String event = publish("redirect", "redirect").get("id").asText();
+        String id = awaitDelivery(event, "DEAD");
+        var attempts = json(api("GET", "/deliveries/" + id + "/attempts", KEY, null, null), 200);
+        assertThat(attempts).hasSize(3).allSatisfy(attempt -> {
+            assertThat(attempt.get("responseCode").asInt()).isEqualTo(307);
+            assertThat(attempt.get("outcome").asText()).isEqualTo("HTTP_ERROR");
+        });
+        assertThat(stats("redirect").get("requests").asInt()).isEqualTo(3);
+        assertThat(stats("redirect-destination").get("requests").asInt()).isZero();
+    }
+
+    @Test
+    @Order(100)
+    void malformedKafkaRecordBlocksFollowingRecordUntilOperatorSkipsIt() throws Exception {
+        try (var admin = Admin.create(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()));
+             var producer = new KafkaProducer<>(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()),
+                     new StringSerializer(), new StringSerializer())) {
+            ensureTopic(admin);
+            var before = producer.send(new ProducerRecord<>(TOPIC, 0, null, kafkaEvent("before-poison")))
+                    .get(10, TimeUnit.SECONDS);
+            var partition = new TopicPartition(TOPIC, before.partition());
+            await().atMost(Duration.ofSeconds(20)).untilAsserted(() ->
+                    assertThat(committedOffset(admin, partition)).isEqualTo(before.offset() + 1));
+
+            var poison = producer.send(new ProducerRecord<>(TOPIC, 0, null, kafkaEvent("poison") + " {}"))
+                    .get(10, TimeUnit.SECONDS);
+            var after = producer.send(new ProducerRecord<>(TOPIC, 0, null, kafkaEvent("after-poison")))
+                    .get(10, TimeUnit.SECONDS);
+            await().during(Duration.ofSeconds(3)).atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+                assertThat(committedOffset(admin, partition)).isEqualTo(poison.offset());
+                assertThat(count("SELECT count(*) FROM event WHERE idempotency_key IN ('poison', 'after-poison')"))
+                        .isZero();
+            });
+
+            var listener = listeners.getListenerContainers().iterator().next();
+            listener.stop();
+            try {
+                admin.alterConsumerGroupOffsets(GROUP, Map.of(partition, new OffsetAndMetadata(after.offset())))
+                        .all().get(10, TimeUnit.SECONDS);
+            } finally {
+                listener.start();
+            }
+            await().atMost(Duration.ofSeconds(20)).untilAsserted(() ->
+                    assertThat(committedOffset(admin, partition)).isEqualTo(after.offset() + 1));
+            assertThat(count("SELECT count(*) FROM event WHERE idempotency_key = 'after-poison'")).isOne();
+            assertThat(count("SELECT count(*) FROM event WHERE idempotency_key = 'poison'")).isZero();
+        }
+    }
+
+    private void ensureTopic(Admin admin) throws Exception {
+        if (!admin.listTopics().names().get(10, TimeUnit.SECONDS).contains(TOPIC)) {
+            admin.createTopics(List.of(new NewTopic(TOPIC, 1, (short) 1))).all().get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private String kafkaEvent(String key) {
+        return """
+                {"tenant":"demo","idempotencyKey":"%s","eventType":"kafka-validation","payload":{}}
+                """.formatted(key);
+    }
+
+    private long committedOffset(Admin admin, TopicPartition partition) throws Exception {
+        var offset = admin.listConsumerGroupOffsets(GROUP).partitionsToOffsetAndMetadata()
+                .get(5, TimeUnit.SECONDS).get(partition);
+        return offset == null ? -1 : offset.offset();
     }
 
     private static GenericContainer<?> newWorker() {
