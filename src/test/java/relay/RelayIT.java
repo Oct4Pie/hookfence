@@ -40,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalManagementPort;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
@@ -111,6 +112,9 @@ class RelayIT {
 
     @LocalServerPort
     int port;
+
+    @LocalManagementPort
+    int managementPort;
 
     @Autowired
     ObjectMapper mapper;
@@ -464,6 +468,33 @@ class RelayIT {
         var accepted = publish("k".repeat(200), maxType);
         assertThat(accepted.get("eventType").asText()).isEqualTo(maxType);
         assertThat(accepted.get("deliveryCount").asInt()).isZero();
+    }
+
+    @Test
+    void exposesPrometheusMetricsAndCorrelatesAttemptLogs() throws Exception {
+        endpoint("observability?firstStatus=500", "observability", 100, true);
+        String event = publish("observability", "observability").get("id").asText();
+        String delivery = awaitDelivery(event, "SUCCEEDED");
+
+        String apiMetrics = prometheus("http://localhost:" + managementPort);
+        assertThat(apiMetrics).contains("relay_queue_depth");
+        String workerManagement = "http://" + worker.getHost() + ":" + worker.getMappedPort(8081);
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            assertThat(prometheus(workerManagement)).contains("relay_delivery_latency_seconds_bucket",
+                    "relay_delivery_attempts_total{outcome=\"SUCCESS\"}",
+                    "relay_delivery_attempts_total{outcome=\"HTTP_ERROR\"}", "relay_delivery_retries_total");
+            assertThat(worker.getLogs().lines().anyMatch(line -> line.contains("Webhook attempt finished")
+                    && line.contains("\"event_id\":\"" + event + "\"")
+                    && line.contains("\"delivery_id\":\"" + delivery + "\""))).isTrue();
+        });
+    }
+
+    private String prometheus(String management) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(management + "/actuator/prometheus"))
+                .timeout(Duration.ofSeconds(5)).GET().build();
+        var response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(200);
+        return response.body();
     }
 
     @Test

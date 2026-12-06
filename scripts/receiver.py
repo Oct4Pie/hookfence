@@ -66,6 +66,8 @@ class Receiver(BaseHTTPRequestHandler):
         with lock:
             stats = records.setdefault(name, {"latencyMs": {}, "duplicates": 0, "arrivals": []})
             first = not stats["arrivals"]
+            if first and "firstStatus" in options:
+                status = int(options["firstStatus"][0])
             stats["arrivals"].append(now)
             if "capture" in options:
                 stats.setdefault("captured", []).append({
