@@ -33,6 +33,8 @@ docker compose -p webhook-relay-bench stop
 - The receiver returned HTTP 500 three times. Attempt history showed each retry in its scheduled jitter band, no start before its scheduled retry time, and a terminal dead-letter state.
 - Killing the worker after the receiver recorded an effect produced two requests with the same delivery ID, one deduplicated request, and one effect. The replacement worker recorded success.
 - A forced PostgreSQL failure held back the Kafka consumer offset. After recovery it advanced, and a later record with the same key reused the accepted event.
-- The first kind run delivered all 48 events and scaled workers from one to five. Helm lint and Kubernetes schema validation passed locally. Terraform formatting, TFLint, and validation passed with AWS provider 6.75.0.
+- The optional Compose Kafka profile delivered one broker-published event with one receiver request and a succeeded job.
+- The final kind run recorded success for all 48 jobs and zero duplicate receiver requests. The external queue metric increased worker replicas from one to five.
+- Helm lint and Kubernetes schema validation passed locally. Terraform formatting, TFLint, and validation passed with AWS provider 6.75.0. The GitHub Actions workflow passed actionlint locally.
 
 AWS and VPS deployment, cloud failover, long-running throughput, and maximum capacity are not yet measured. [Commands and follow-up](NEXT_STEPS.md)
