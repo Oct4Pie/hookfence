@@ -1,0 +1,92 @@
+package relay.delivery;
+
+import jakarta.annotation.PreDestroy;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.URI;
+import java.net.UnknownHostException;
+import java.time.Instant;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import org.apache.hc.client5.http.DnsResolver;
+import org.apache.hc.client5.http.classic.methods.HttpPost;
+import org.apache.hc.client5.http.config.ConnectionConfig;
+import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.io.entity.StringEntity;
+import org.apache.hc.core5.util.Timeout;
+import org.springframework.stereotype.Component;
+import relay.RelaySettings;
+import relay.store.DeliveryQueue.Job;
+import relay.store.DeliveryQueue.Outcome;
+
+@Component
+public class WebhookHttp {
+    private final CloseableHttpClient client;
+    private final ScheduledExecutorService deadlines = Executors.newSingleThreadScheduledExecutor(
+            Thread.ofPlatform().daemon().name("http-deadlines").factory());
+    private final RelaySettings settings;
+    private final TargetPolicy policy;
+
+    public WebhookHttp(RelaySettings settings, TargetPolicy policy) {
+        this.settings = settings;
+        this.policy = policy;
+        Timeout timeout = Timeout.ofMilliseconds(settings.timeout().toMillis());
+        var manager = PoolingHttpClientConnectionManagerBuilder.create()
+                .setMaxConnTotal(Math.max(1, settings.workers()))
+                .setMaxConnPerRoute(Math.max(1, settings.workers()))
+                .setDefaultConnectionConfig(ConnectionConfig.custom()
+                        .setSocketTimeout(timeout).setConnectTimeout(timeout).build())
+                .setDnsResolver(new DnsResolver() {
+                    @Override
+                    public InetAddress[] resolve(String host) throws UnknownHostException {
+                        return policy.resolve(host);
+                    }
+
+                    @Override
+                    public String resolveCanonicalHostname(String host) {
+                        return host;
+                    }
+                }).build();
+        client = HttpClients.custom().setConnectionManager(manager)
+                .setDefaultRequestConfig(RequestConfig.custom().setResponseTimeout(timeout)
+                        .setConnectionRequestTimeout(timeout).build())
+                .disableRedirectHandling().disableAutomaticRetries().disableCookieManagement().build();
+    }
+
+    public Outcome send(Job job) {
+        URI url;
+        try {
+            url = policy.validate(job.url());
+        } catch (IllegalArgumentException e) {
+            return new Outcome(null, "BLOCKED_URL");
+        }
+        HttpPost request = new HttpPost(url);
+        long timestamp = Instant.now().getEpochSecond();
+        request.setHeader("Webhook-Id", job.id().toString());
+        request.setHeader("Webhook-Timestamp", Long.toString(timestamp));
+        request.setHeader("Webhook-Signature", "v1=" + Signatures.sign(job.secret(), timestamp, job.id(), job.body()));
+        request.setEntity(new StringEntity(job.body(), ContentType.APPLICATION_JSON));
+        var deadline = deadlines.schedule(request::cancel, settings.timeout().toMillis(), TimeUnit.MILLISECONDS);
+        try (var response = client.executeOpen(null, request, null)) {
+            int code = response.getCode();
+            // Cancel instead of draining an arbitrary receiver-controlled response body.
+            request.cancel();
+            return new Outcome(code, code >= 200 && code < 300 ? "SUCCESS" : "HTTP_ERROR");
+        } catch (IOException e) {
+            return new Outcome(null, request.isCancelled() ? "TIMEOUT" : "IO_ERROR");
+        } finally {
+            deadline.cancel(false);
+        }
+    }
+
+    @PreDestroy
+    void close() throws IOException {
+        deadlines.shutdownNow();
+        client.close();
+    }
+}
