@@ -3,7 +3,9 @@ package relay;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.math.BigInteger;
 import java.time.Duration;
+import java.util.SplittableRandom;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import relay.delivery.Backoff;
@@ -26,6 +28,26 @@ class DeliveryPolicyTest {
             assertThat(backoff.delay(2).toMillis()).isBetween(100L, 200L);
             assertThat(backoff.delay(Integer.MAX_VALUE).toMillis()).isBetween(125L, 250L);
         }
+    }
+
+    @Test
+    void generatedBackoffBandsMatchUnboundedArithmetic() {
+        var random = new SplittableRandom(0x5eedL);
+        for (int sample = 0; sample < 500; sample++) {
+            long maximum = random.nextLong(1, Long.MAX_VALUE);
+            long initial = Math.min(maximum, (sample % 2 == 0)
+                    ? random.nextLong(1, 10_000) : random.nextLong(1, Long.MAX_VALUE));
+            int attempt = random.nextInt(1, 80);
+            long upper = BigInteger.valueOf(initial).shiftLeft(attempt - 1)
+                    .min(BigInteger.valueOf(maximum)).longValueExact();
+            long lower = upper / 2 + upper % 2;
+            var backoff = new Backoff(Duration.ofMillis(initial), Duration.ofMillis(maximum));
+            assertThat(backoff.delay(attempt).toMillis())
+                    .as("initial=%d, max=%d, attempt=%d", initial, maximum, attempt)
+                    .isBetween(lower, upper);
+        }
+        assertThat(new Backoff(Duration.ofMillis(1), Duration.ofMillis(1)).delay(Integer.MAX_VALUE))
+                .isEqualTo(Duration.ofMillis(1));
     }
 
     @Test
