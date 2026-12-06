@@ -8,6 +8,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.Set;
@@ -36,115 +37,157 @@ import relay.store.Events;
 @SecurityRequirement(name = "apiKey")
 @ConditionalOnProperty(name = "relay.api-enabled", havingValue = "true")
 public class RelayApi {
-    private final Events events;
-    private final Endpoints endpoints;
-    private final Deliveries deliveries;
-    private final TargetPolicy targets;
+  private static final int DEFAULT_RATE = 10;
+  private final Events events;
+  private final Endpoints endpoints;
+  private final Deliveries deliveries;
+  private final TargetPolicy targets;
 
-    public RelayApi(Events events, Endpoints endpoints, Deliveries deliveries, TargetPolicy targets) {
-        this.events = events;
-        this.endpoints = endpoints;
-        this.deliveries = deliveries;
-        this.targets = targets;
+  public RelayApi(Events events, Endpoints endpoints, Deliveries deliveries, TargetPolicy targets) {
+    this.events = events;
+    this.endpoints = endpoints;
+    this.deliveries = deliveries;
+    this.targets = targets;
+  }
+
+  public record EventInput(
+      @Size(max = 100) String tenant,
+      @NotBlank @Size(max = 100) @Pattern(regexp = "[^\\x00]*", message = "must not contain NUL")
+          String eventType,
+      @NotNull JsonNode payload) {}
+
+  public record EndpointInput(
+      @NotBlank @Size(max = 2048) String url,
+      Boolean enabled,
+      @Min(1) @Max(10000) Integer ratePerSecond,
+      @NotNull @Size(max = 100)
+          Set<
+                  @NotBlank @Size(max = 100)
+                  @Pattern(regexp = "[^\\x00]*", message = "must not contain NUL") String>
+              subscriptions) {}
+
+  @PostMapping("/events")
+  @ResponseStatus(HttpStatus.ACCEPTED)
+  public Events.Accepted publish(
+      @Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
+      @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 200) String key,
+      @Valid @RequestBody EventInput input) {
+    return events.accept(
+        tenant(principal, input.tenant(), false), key, input.eventType(), input.payload());
+  }
+
+  @PostMapping("/endpoints")
+  @ResponseStatus(HttpStatus.CREATED)
+  public Endpoints.Created create(
+      @Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
+      @RequestParam(required = false) String tenant,
+      @Valid @RequestBody EndpointInput input) {
+    validateUrl(input.url());
+    return endpoints.create(
+        tenant(principal, tenant, false),
+        input.url(),
+        !Boolean.FALSE.equals(input.enabled()),
+        input.ratePerSecond() == null ? DEFAULT_RATE : input.ratePerSecond(),
+        input.subscriptions());
+  }
+
+  @GetMapping("/endpoints")
+  public List<Endpoints.View> endpoints(
+      @Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
+      @RequestParam(required = false) String tenant) {
+    return endpoints.list(tenant(principal, tenant, false));
+  }
+
+  @GetMapping("/endpoints/{id}")
+  public Endpoints.View endpoint(
+      @Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
+      @RequestParam(required = false) String tenant,
+      @PathVariable UUID id) {
+    return endpoints.get(tenant(principal, tenant, false), id);
+  }
+
+  @PutMapping("/endpoints/{id}")
+  public Endpoints.View update(
+      @Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
+      @RequestParam(required = false) String tenant,
+      @PathVariable UUID id,
+      @Valid @RequestBody EndpointInput input) {
+    if (input.ratePerSecond() == null) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "ratePerSecond is required");
     }
+    validateUrl(input.url());
+    return endpoints.update(
+        tenant(principal, tenant, false),
+        id,
+        input.url(),
+        Boolean.TRUE.equals(input.enabled()),
+        input.ratePerSecond(),
+        input.subscriptions());
+  }
 
-    public record EventInput(@Size(max = 100) String tenant, @NotBlank @Size(max = 100) String eventType,
-                             @NotNull JsonNode payload) {}
-    public record EndpointInput(@NotBlank @Size(max = 2048) String url, boolean enabled,
-                                @Min(1) @Max(10000) int ratePerSecond,
-                                @NotNull @Size(max = 100) Set<@NotBlank @Size(max = 100) String> subscriptions) {}
+  @DeleteMapping("/endpoints/{id}")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void delete(
+      @Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
+      @RequestParam(required = false) String tenant,
+      @PathVariable UUID id) {
+    endpoints.delete(tenant(principal, tenant, false), id);
+  }
 
-    @PostMapping("/events")
-    @ResponseStatus(HttpStatus.ACCEPTED)
-    public Events.Accepted publish(@Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
-                                   @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 200) String key,
-                                   @Valid @RequestBody EventInput input) {
-        return events.accept(tenant(principal, input.tenant(), false), key, input.eventType(), input.payload());
+  @GetMapping("/deliveries")
+  public List<Deliveries.View> deliveries(
+      @Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
+      @RequestParam(required = false) String tenant,
+      @RequestParam(required = false) Deliveries.State state,
+      @RequestParam(required = false) UUID endpointId,
+      @RequestParam(required = false) UUID eventId,
+      @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit,
+      @RequestParam(defaultValue = "0") @Min(0) @Max(100000) int offset) {
+    return deliveries.list(
+        tenant(principal, tenant, true), state, endpointId, eventId, limit, offset);
+  }
+
+  @GetMapping("/deliveries/{id}/attempts")
+  public List<Deliveries.Attempt> attempts(
+      @Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
+      @RequestParam(required = false) String tenant,
+      @PathVariable UUID id) {
+    return deliveries.attempts(tenant(principal, tenant, true), id);
+  }
+
+  @PostMapping("/deliveries/{id}/replay")
+  @ResponseStatus(HttpStatus.ACCEPTED)
+  public Deliveries.View replay(
+      @Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
+      @RequestParam(required = false) String tenant,
+      @PathVariable UUID id) {
+    return deliveries.replay(tenant(principal, tenant, true), id);
+  }
+
+  private void validateUrl(String value) {
+    try {
+      targets.validate(value);
+    } catch (IllegalArgumentException e) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "url must be an allowed webhook URL");
     }
+  }
 
-    @PostMapping("/endpoints")
-    @ResponseStatus(HttpStatus.CREATED)
-    public Endpoints.Created create(@Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
-                                    @RequestParam(required = false) String tenant,
-                                    @Valid @RequestBody EndpointInput input) {
-        validateUrl(input.url());
-        return endpoints.create(tenant(principal, tenant, false), input.url(), input.enabled(),
-                input.ratePerSecond(), input.subscriptions());
+  private static String tenant(Principal principal, String requested, boolean allowAll) {
+    if (!principal.admin()) {
+      if (requested != null && !requested.equals(principal.tenant())) {
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+      }
+      return principal.tenant();
     }
-
-    @GetMapping("/endpoints")
-    public List<Endpoints.View> endpoints(@Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
-                                          @RequestParam(required = false) String tenant) {
-        return endpoints.list(tenant(principal, tenant, false));
+    if (requested == null && allowAll) {
+      return null;
     }
-
-    @GetMapping("/endpoints/{id}")
-    public Endpoints.View endpoint(@Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
-                                    @RequestParam(required = false) String tenant, @PathVariable UUID id) {
-        return endpoints.get(tenant(principal, tenant, false), id);
+    if (requested == null || !requested.matches("[A-Za-z0-9_-]{1,100}")) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST,
+          "tenant must contain 1 to 100 letters, digits, underscores, or hyphens");
     }
-
-    @PutMapping("/endpoints/{id}")
-    public Endpoints.View update(@Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
-                                 @RequestParam(required = false) String tenant, @PathVariable UUID id,
-                                 @Valid @RequestBody EndpointInput input) {
-        validateUrl(input.url());
-        return endpoints.update(tenant(principal, tenant, false), id, input.url(), input.enabled(),
-                input.ratePerSecond(), input.subscriptions());
-    }
-
-    @DeleteMapping("/endpoints/{id}")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void delete(@Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
-                       @RequestParam(required = false) String tenant, @PathVariable UUID id) {
-        endpoints.delete(tenant(principal, tenant, false), id);
-    }
-
-    @GetMapping("/deliveries")
-    public List<Deliveries.View> deliveries(@Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
-                                            @RequestParam(required = false) String tenant,
-                                            @RequestParam(required = false) Deliveries.State state,
-                                            @RequestParam(required = false) UUID endpointId,
-                                            @RequestParam(required = false) UUID eventId,
-                                            @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit,
-                                            @RequestParam(defaultValue = "0") @Min(0) @Max(100000) int offset) {
-        return deliveries.list(tenant(principal, tenant, true), state, endpointId, eventId, limit, offset);
-    }
-
-    @GetMapping("/deliveries/{id}/attempts")
-    public List<Deliveries.Attempt> attempts(@Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
-                                            @RequestParam(required = false) String tenant, @PathVariable UUID id) {
-        return deliveries.attempts(tenant(principal, tenant, true), id);
-    }
-
-    @PostMapping("/deliveries/{id}/replay")
-    @ResponseStatus(HttpStatus.ACCEPTED)
-    public Deliveries.View replay(@Parameter(hidden = true) @AuthenticationPrincipal Principal principal,
-                                   @RequestParam(required = false) String tenant, @PathVariable UUID id) {
-        return deliveries.replay(tenant(principal, tenant, true), id);
-    }
-
-    private void validateUrl(String value) {
-        try {
-            targets.validate(value);
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid webhook URL");
-        }
-    }
-
-    private static String tenant(Principal principal, String requested, boolean allowAll) {
-        if (!principal.admin()) {
-            if (requested != null && !requested.equals(principal.tenant())) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-            }
-            return principal.tenant();
-        }
-        if (requested == null && allowAll) {
-            return null;
-        }
-        if (requested == null || !requested.matches("[A-Za-z0-9_-]{1,100}")) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A valid tenant is required");
-        }
-        return requested;
-    }
+    return requested;
+  }
 }
