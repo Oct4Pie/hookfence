@@ -39,7 +39,7 @@ The application runner uses real PostgreSQL 16, Redis 7, Kafka 3.9.1, the Python
 | End-to-end integration | 17 | 23 |
 | **Total** | **27** | **34** |
 
-The third-pass run passed with zero failures or skips. The Python and Node signature checks also passed and are outside the JUnit count. Line and branch coverage were not measured.
+Both the third-pass workspace run and the clean checkout under macOS’s temporary directory passed with zero failures or skips. The clean checkout used an alternate socket to the same Colima daemon after the default host socket stopped accepting connections. The Python and Node signature checks also passed and are outside the JUnit count. Line and branch coverage were not measured.
 
 ## Failure behavior
 - Sending 100 concurrent requests with the same key produced one event row and one delivery job.
@@ -47,7 +47,7 @@ The third-pass run passed with zero failures or skips. The Python and Node signa
 - Killing the worker after the receiver recorded an effect produced two requests with the same delivery ID, one deduplicated request, and one effect. The replacement worker recorded success.
 - A forced PostgreSQL failure held back the Kafka consumer offset. After recovery it advanced, and a later record with the same key reused the accepted event.
 - The earlier Compose Kafka smoke run delivered one broker-published event with one receiver request and a succeeded job. The third-pass integration suite also sends LZ4 and Snappy records.
-- The final kind run recorded success for all 48 jobs and zero duplicate receiver requests. The external queue metric increased worker replicas from one to five.
+- The local kind smoke test recorded success for all 48 jobs and zero duplicate receiver requests. The external queue metric increased worker replicas from one to five. The rerun used a local startup wait for Kubernetes RBAC before kind removed the node taint.
 - Helm lint and Kubernetes schema validation passed locally. Terraform formatting, TFLint, validation, and a mocked plan test for RDS TLS passed with AWS provider 6.75.0. The GitHub Actions workflow passed actionlint locally.
 
 AWS and VPS deployment, cloud failover, long-running throughput, and maximum capacity are not yet measured. [Commands and follow-up](NEXT_STEPS.md)
