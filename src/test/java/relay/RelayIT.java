@@ -9,6 +9,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.OffsetDateTime;
@@ -19,6 +20,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.KafkaProducer;
@@ -179,11 +181,25 @@ class RelayIT {
         assertThat(replay.get("id").asText()).isNotEqualTo(delivery);
         assertThat(replay.get("replayOf").asText()).isEqualTo(delivery);
         assertThat(json(api("GET", "/v3/api-docs", null, null, null), 200).get("paths").has("/events")).isTrue();
-        var page = HTTP.send(HttpRequest.newBuilder(URI.create(base() + "/admin/deliveries/" + delivery))
-                .header("Authorization", "Basic " + Base64.getEncoder().encodeToString(("admin:" + ADMIN).getBytes()))
-                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        String basic = "Basic " + Base64.getEncoder().encodeToString(("admin:" + ADMIN).getBytes(StandardCharsets.UTF_8));
+        String detail = base() + "/admin/deliveries/" + delivery;
+        var page = HTTP.send(HttpRequest.newBuilder(URI.create(detail))
+                .header("Authorization", basic).GET().build(), HttpResponse.BodyHandlers.ofString());
         assertThat(page.statusCode()).isEqualTo(200);
-        assertThat(page.body()).contains("Replay as a new delivery", "500", "_csrf");
+        assertThat(page.body()).contains("Replay as a new delivery", "500");
+        String cookie = page.headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0];
+        var csrf = Pattern.compile("name=\"_csrf\" value=\"([^\"]+)\"").matcher(page.body());
+        assertThat(csrf.find()).isTrue();
+        var adminPost = HttpRequest.newBuilder(URI.create(detail + "/replay"))
+                .header("Authorization", basic).header("Cookie", cookie)
+                .header("Content-Type", "application/x-www-form-urlencoded");
+        assertThat(HTTP.send(adminPost.POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(403);
+        var uiReplay = HTTP.send(adminPost.POST(HttpRequest.BodyPublishers.ofString("_csrf=" + csrf.group(1))).build(),
+                HttpResponse.BodyHandlers.discarding());
+        assertThat(uiReplay.statusCode()).isEqualTo(302);
+        assertThat(uiReplay.headers().firstValue("Location").orElseThrow()).contains("/admin/deliveries/")
+                .doesNotEndWith(delivery);
     }
 
     @Test
@@ -282,6 +298,39 @@ class RelayIT {
 
     @Test
     @Order(6)
+    void outboxInsertFailureRollsBackEventAndLeavesIdempotencyKeyReusable() throws Exception {
+        String endpointId = endpoint("atomic", "atomic", 100, true);
+        sql.sql("ALTER TABLE delivery ADD CONSTRAINT test_refuse_job CHECK (endpoint_id <> '"
+                + UUID.fromString(endpointId) + "'::uuid) NOT VALID").update();
+        try {
+            var failed = api("POST", "/events", KEY, "{\"eventType\":\"atomic\",\"payload\":{}}", "atomic-key");
+            assertThat(failed.statusCode()).isEqualTo(500);
+            assertThat(count("SELECT count(*) FROM event WHERE idempotency_key = 'atomic-key'")).isZero();
+        } finally {
+            sql.sql("ALTER TABLE delivery DROP CONSTRAINT test_refuse_job").update();
+        }
+        var accepted = publish("atomic-key", "atomic");
+        assertThat(accepted.get("deliveryCount").asInt()).isEqualTo(1);
+        awaitDelivery(accepted.get("id").asText(), "SUCCEEDED");
+    }
+
+    @Test
+    @Order(7)
+    void successHeadersAreFinalEvenWhenResponseBodyStalls() throws Exception {
+        endpoint("slow-body?slowBody=20", "slow-body", 100, true);
+        String event = publish("slow-body-key", "slow-body").get("id").asText();
+        String attemptPath = "/deliveries/" + awaitDelivery(event, "SUCCEEDED") + "/attempts";
+        var attempts = json(api("GET", attemptPath, KEY, null, null), 200);
+        assertThat(attempts.size()).isEqualTo(1);
+        JsonNode attempt = attempts.get(0);
+        assertThat(attempt.get("responseCode").asInt()).isEqualTo(200);
+        assertThat(Duration.between(OffsetDateTime.parse(attempt.get("startedAt").asText()),
+                OffsetDateTime.parse(attempt.get("finishedAt").asText()))).isLessThan(Duration.ofSeconds(5));
+        assertThat(stats("slow-body").get("requests").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    @Order(8)
     void killWorkerAfterReceiverSideEffectThenRecoverSameIdWithoutDuplicateEffect() throws Exception {
         endpoint("chaos?firstHold=30", "chaos", 100, true);
         String event = publish("chaos-key", "chaos").get("id").asText();

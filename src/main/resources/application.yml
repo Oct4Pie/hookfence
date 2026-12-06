@@ -17,6 +17,7 @@ spring:
       group-id: ${KAFKA_GROUP:relay-ingest}
       enable-auto-commit: false
       auto-offset-reset: earliest
+      properties.allow.auto.create.topics: false
     listener.ack-mode: manual_immediate
 management:
   server.port: ${MANAGEMENT_PORT:8081}

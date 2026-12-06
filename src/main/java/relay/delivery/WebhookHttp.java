@@ -6,8 +6,7 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.time.Instant;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import org.apache.hc.client5.http.DnsResolver;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
@@ -16,6 +15,7 @@ import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.apache.hc.core5.util.Timeout;
@@ -27,7 +27,7 @@ import relay.store.DeliveryQueue.Outcome;
 @Component
 public class WebhookHttp {
     private final CloseableHttpClient client;
-    private final ScheduledExecutorService deadlines = Executors.newSingleThreadScheduledExecutor(
+    private final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(1,
             Thread.ofPlatform().daemon().name("http-deadlines").factory());
     private final RelaySettings settings;
     private final TargetPolicy policy;
@@ -35,6 +35,7 @@ public class WebhookHttp {
     public WebhookHttp(RelaySettings settings, TargetPolicy policy) {
         this.settings = settings;
         this.policy = policy;
+        deadlines.setRemoveOnCancelPolicy(true);
         Timeout timeout = Timeout.ofMilliseconds(settings.timeout().toMillis());
         var manager = PoolingHttpClientConnectionManagerBuilder.create()
                 .setMaxConnTotal(Math.max(1, settings.workers()))
@@ -72,15 +73,25 @@ public class WebhookHttp {
         request.setHeader("Webhook-Signature", "v1=" + Signatures.sign(job.secret(), timestamp, job.id(), job.body()));
         request.setEntity(new StringEntity(job.body(), ContentType.APPLICATION_JSON));
         var deadline = deadlines.schedule(request::cancel, settings.timeout().toMillis(), TimeUnit.MILLISECONDS);
-        try (var response = client.executeOpen(null, request, null)) {
+        ClassicHttpResponse response = null;
+        try {
+            response = client.executeOpen(null, request, null);
             int code = response.getCode();
-            // Cancel instead of draining an arbitrary receiver-controlled response body.
-            request.cancel();
             return new Outcome(code, code >= 200 && code < 300 ? "SUCCESS" : "HTTP_ERROR");
         } catch (IOException e) {
             return new Outcome(null, request.isCancelled() ? "TIMEOUT" : "IO_ERROR");
         } finally {
             deadline.cancel(false);
+            // After headers, the status is definitive. Abort any untrusted body and ignore
+            // cleanup errors from that cancellation instead of retrying an accepted delivery.
+            if (response != null) {
+                request.cancel();
+                try {
+                    response.close();
+                } catch (IOException ignored) {
+                    // The connection is already cancelled.
+                }
+            }
         }
     }
 

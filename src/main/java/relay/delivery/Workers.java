@@ -1,5 +1,6 @@
 package relay.delivery;
 
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.time.Duration;
@@ -28,7 +29,7 @@ public class Workers implements SmartLifecycle {
     private final MeterRegistry metrics;
     private final Timer latency;
     private final Backoff backoff;
-    private final AtomicLong depth = new AtomicLong();
+    private final AtomicLong depth = new AtomicLong(-1);
     private ExecutorService executor;
     private volatile boolean running;
 
@@ -40,7 +41,10 @@ public class Workers implements SmartLifecycle {
         this.limits = limits;
         this.metrics = metrics;
         backoff = new Backoff(settings.initialBackoff(), settings.maxBackoff());
-        metrics.gauge("relay.queue.depth", depth);
+        if (settings.apiEnabled()) {
+            Gauge.builder("relay.queue.depth", depth, value -> value.get() < 0 ? Double.NaN : value.get())
+                    .description("Eligible delivery jobs waiting for a worker").register(metrics);
+        }
         latency = Timer.builder("relay.delivery.latency").description("Time from job creation to success")
                 .publishPercentileHistogram().register(metrics);
     }
@@ -85,7 +89,12 @@ public class Workers implements SmartLifecycle {
             queue.sweep(settings.maxAttempts());
         }
         if (settings.apiEnabled()) {
-            depth.set(queue.depth(settings.maxAttempts()));
+            try {
+                depth.set(queue.depth(settings.maxAttempts()));
+            } catch (RuntimeException e) {
+                depth.set(-1);
+                throw e;
+            }
         }
     }
 

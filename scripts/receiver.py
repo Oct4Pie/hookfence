@@ -13,12 +13,14 @@ lock = threading.Lock()
 class Receiver(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def reply(self, status, value):
+    def reply(self, status, value, body_delay=0):
         body = json.dumps(value).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        if body_delay:
+            time.sleep(body_delay)
         self.wfile.write(body)
 
     def do_GET(self):
@@ -68,7 +70,7 @@ class Receiver(BaseHTTPRequestHandler):
         if hold:
             time.sleep(hold)
         try:
-            self.reply(status, {})
+            self.reply(status, {}, float(options.get("slowBody", [0])[0]))
         except (BrokenPipeError, ConnectionResetError):
             pass
 
