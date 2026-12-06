@@ -1,5 +1,5 @@
 spring:
-  application.name: webhook-relay
+  application.name: hookfence
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/relay}
     username: ${DB_USER:relay}

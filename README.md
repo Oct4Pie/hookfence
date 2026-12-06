@@ -1,6 +1,6 @@
-# Webhook Relay
+# Hookfence
 
-Webhook Relay accepts events through a tenant-scoped API and sends signed webhooks. Operators can inspect attempts and replay terminal deliveries from a browser.
+Hookfence accepts events through a tenant-scoped API and sends signed webhooks. Operators can inspect attempts and replay terminal deliveries from a browser.
 
 A slow receiver shouldn't hold up the request that produced the event. Saving the event and its delivery jobs in one PostgreSQL transaction lets the API acknowledge it before any receiver is called. Retries reuse the delivery ID so receivers can deduplicate them. [Design](docs/DESIGN.md) · [Receiver contract](docs/API.md#verify-webhooks)
 

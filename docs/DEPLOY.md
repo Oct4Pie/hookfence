@@ -6,7 +6,7 @@ Start with an existing cluster, a trusted kubeconfig, a reachable image, and TLS
 
 ```sh
 export KUBECONFIG=/path/to/your/k3s-kubeconfig
-export RELAY_IMAGE=registry.example.com/webhook-relay:1.0.0
+export RELAY_IMAGE=registry.example.com/hookfence:1.0.0
 export RELAY_HOST=relay.example.com
 : "${DB_URL:?set a TLS PostgreSQL JDBC URL}"
 : "${DB_USER:?set the PostgreSQL role}"
@@ -16,7 +16,7 @@ export RELAY_HOST=relay.example.com
 : "${RELAY_ADMIN_KEY:?set the admin key}"
 
 kubectl create namespace relay-system --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n relay-system create secret generic webhook-relay-config \
+kubectl -n relay-system create secret generic hookfence-config \
   --from-literal=DB_URL="$DB_URL" --from-literal=DB_USER="$DB_USER" \
   --from-literal=DB_PASSWORD="$DB_PASSWORD" --from-literal=REDIS_URL="$REDIS_URL" \
   --from-literal=RELAY_TENANT_KEYS="$RELAY_TENANT_KEYS" \
@@ -27,7 +27,7 @@ kubectl -n relay-system apply -f deploy/kind/prometheus.yaml
 helm upgrade --install relay-adapter prometheus-adapter -n relay-system \
   --repo https://prometheus-community.github.io/helm-charts --version 5.4.2 \
   -f deploy/kind/adapter-values.yaml --wait --timeout 5m
-helm upgrade --install relay deploy/helm/webhook-relay -n relay-system \
+helm upgrade --install relay deploy/helm/hookfence -n relay-system \
   --set-string image.repository="${RELAY_IMAGE%:*}" \
   --set-string image.tag="${RELAY_IMAGE##*:}" --wait --timeout 5m
 kubectl -n relay-system get deployment,hpa

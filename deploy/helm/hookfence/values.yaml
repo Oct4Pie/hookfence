@@ -1,9 +1,9 @@
 image:
-  repository: webhook-relay
+  repository: hookfence
   tag: local
   pullPolicy: IfNotPresent
 # Secret keys become environment variables. See docs/DEPLOY.md.
-existingSecret: webhook-relay-config
+existingSecret: hookfence-config
 api:
   replicas: 1
   kafkaEnabled: false

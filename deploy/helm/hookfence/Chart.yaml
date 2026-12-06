@@ -1,5 +1,5 @@
 apiVersion: v2
-name: webhook-relay
+name: hookfence
 description: Transactional webhook API and delivery workers
 type: application
 version: 0.1.0

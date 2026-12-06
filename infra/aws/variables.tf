@@ -6,7 +6,7 @@ variable "region" {
 
 variable "name" {
   type        = string
-  default     = "webhook-relay"
+  default     = "hookfence"
   description = "Resource prefix, unique in the AWS account and region."
   validation {
     condition     = can(regex("^[a-z][a-z0-9-]{1,22}[a-z0-9]$", var.name))

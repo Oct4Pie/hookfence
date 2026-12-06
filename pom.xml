@@ -7,7 +7,7 @@
     <version>3.5.16</version>
   </parent>
   <groupId>dev.relay</groupId>
-  <artifactId>webhook-relay</artifactId>
+  <artifactId>hookfence</artifactId>
   <version>1.0.0</version>
   <properties>
     <java.version>21</java.version>

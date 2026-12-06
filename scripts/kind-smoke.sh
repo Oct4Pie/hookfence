@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cluster=${KIND_CLUSTER:-webhook-relay}
+cluster=${KIND_CLUSTER:-hookfence}
 namespace=relay-system
-image=${RELAY_IMAGE:-webhook-relay:local}
+image=${RELAY_IMAGE:-hookfence:local}
 api_log=".local/kind-$cluster-api.log"
 receiver_log=".local/kind-$cluster-receiver.log"
 mkdir -p .local
@@ -24,12 +24,12 @@ fi
 kind load docker-image "$image" --name "$cluster"
 "${kube[@]}" create namespace "$namespace" --dry-run=client -o yaml | "${kube[@]}" apply -f -
 "${kube[@]}" create configmap relay-receiver --from-file=scripts/receiver.py --dry-run=client -o yaml | "${kube[@]}" apply -f -
-"${kube[@]}" create secret generic webhook-relay-config --from-literal=DB_URL=jdbc:postgresql://postgres:5432/relay --from-literal=DB_USER=relay --from-literal=DB_PASSWORD=kind-postgres --from-literal=REDIS_URL=redis://redis:6379 --from-literal=RELAY_TENANT_KEYS=demo=kind-tenant --from-literal=RELAY_ADMIN_KEY=kind-admin --dry-run=client -o yaml | "${kube[@]}" apply -f -
+"${kube[@]}" create secret generic hookfence-config --from-literal=DB_URL=jdbc:postgresql://postgres:5432/relay --from-literal=DB_USER=relay --from-literal=DB_PASSWORD=kind-postgres --from-literal=REDIS_URL=redis://redis:6379 --from-literal=RELAY_TENANT_KEYS=demo=kind-tenant --from-literal=RELAY_ADMIN_KEY=kind-admin --dry-run=client -o yaml | "${kube[@]}" apply -f -
 "${kube[@]}" apply -f deploy/kind/dependencies.yaml -f deploy/kind/prometheus.yaml
 for dep in postgres redis receiver relay-prometheus; do
 	"${kube[@]}" rollout status deployment/"$dep" --timeout=180s
 done
-"${helm_cluster[@]}" upgrade --install relay deploy/helm/webhook-relay --wait --timeout 180s --set-string image.repository="${image%:*}" --set-string image.tag="${image##*:}" --set-string image.pullPolicy=Never --set allowPrivateHttp=true --set worker.concurrency=1 --set worker.autoscaling.targetQueueDepth=5
+"${helm_cluster[@]}" upgrade --install relay deploy/helm/hookfence --wait --timeout 180s --set-string image.repository="${image%:*}" --set-string image.tag="${image##*:}" --set-string image.pullPolicy=Never --set allowPrivateHttp=true --set worker.concurrency=1 --set worker.autoscaling.targetQueueDepth=5
 "${helm_cluster[@]}" upgrade --install relay-adapter prometheus-adapter --repo https://prometheus-community.github.io/helm-charts --version 5.4.2 -f deploy/kind/adapter-values.yaml --wait --timeout 180s
 "${kube[@]}" wait --for=condition=Available apiservice/v1beta1.external.metrics.k8s.io --timeout=90s
 

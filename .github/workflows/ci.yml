@@ -62,8 +62,8 @@ jobs:
           terraform -chdir=infra/aws validate
           terraform -chdir=infra/aws test
           tflint --chdir=infra/aws
-          helm lint --strict deploy/helm/webhook-relay
-          helm template relay deploy/helm/webhook-relay |
+          helm lint --strict deploy/helm/hookfence
+          helm template relay deploy/helm/hookfence |
             kubeconform -strict -summary
           kubeconform -strict -summary deploy/kind/dependencies.yaml deploy/kind/prometheus.yaml
       - name: Deploy to local kind, deliver events and verify autoscaling
@@ -71,7 +71,7 @@ jobs:
       - name: Collect kind logs on failure
         if: failure()
         run: |
-          kind export logs "$RUNNER_TEMP/relay-kind-logs" --name webhook-relay || true
+          kind export logs "$RUNNER_TEMP/relay-kind-logs" --name hookfence || true
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -79,4 +79,4 @@ jobs:
           path: ${{ runner.temp }}/relay-kind-logs
       - name: Delete the local kind cluster
         if: always()
-        run: kind delete cluster --name webhook-relay
+        run: kind delete cluster --name hookfence

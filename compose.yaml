@@ -1,4 +1,4 @@
-name: webhook-relay
+name: hookfence
 x-relay-env: &relay-env
   DB_URL: jdbc:postgresql://postgres:5432/relay
   DB_USER: relay
@@ -7,7 +7,7 @@ x-relay-env: &relay-env
   RELAY_ALLOW_PRIVATE_HTTP: "true"
 
 x-relay: &relay
-  image: webhook-relay:local
+  image: hookfence:local
   build: .
   depends_on:
     postgres:
