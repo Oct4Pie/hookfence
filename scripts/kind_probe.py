@@ -1,0 +1,69 @@
+"""Verify HTTP delivery and a worker scale-up driven by the external metric."""
+import json
+import subprocess
+import sys
+import time
+import uuid
+from urllib.request import Request, urlopen
+
+api_port, receiver_port, cluster, namespace = sys.argv[1:]
+api = f"http://127.0.0.1:{api_port}"
+receiver = f"http://127.0.0.1:{receiver_port}"
+kube = ["kubectl", "--context", f"kind-{cluster}", "-n", namespace]
+run = uuid.uuid4().hex
+event_type = f"smoke-{run}"
+
+
+def request(url, payload=None, key=None):
+    headers = {"Content-Type": "application/json", "X-API-Key": "kind-tenant"}
+    if key:
+        headers["Idempotency-Key"] = key
+    body = json.dumps(payload).encode() if payload is not None else None
+    with urlopen(Request(url, data=body, headers=headers), timeout=10) as response:
+        return json.load(response)
+
+
+def wait_for(predicate, seconds, message):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            result = predicate()
+            if result:
+                return result
+        except (OSError, subprocess.CalledProcessError):
+            pass
+        time.sleep(1)
+    raise SystemExit(message)
+
+
+def kubernetes(*args):
+    return json.loads(subprocess.check_output([*kube, *args], text=True, timeout=15))
+
+
+def metric_available():
+    response = kubernetes("get", "--raw",
+        f"/apis/external.metrics.k8s.io/v1beta1/namespaces/{namespace}/relay_queue_depth"
+        "?labelSelector=relay_instance%3Drelay")
+    return bool(response["items"])
+
+
+def scaled_replicas():
+    info = kubernetes("get", "deployment", "relay-worker", "-o", "json")
+    replicas = info["spec"]["replicas"]
+    return replicas if replicas > baseline else None
+
+
+wait_for(lambda: request(f"{api}/v3/api-docs"), 30, "API port forward failed")
+wait_for(lambda: request(f"{receiver}/health"), 30, "Receiver port forward failed")
+wait_for(metric_available, 70, "External queue-depth metric unavailable")
+baseline = kubernetes("get", "deployment", "relay-worker", "-o", "json")["spec"]["replicas"]
+request(f"{api}/endpoints", {
+    "url": f"http://receiver:8090/hook/{run}?hold=1.2",
+    "enabled": True, "ratePerSecond": 1000, "subscriptions": [event_type],
+})
+for i in range(48):
+    request(f"{api}/events", {"eventType": event_type, "payload": {"sequence": i}}, f"{run}-{i}")
+replicas = wait_for(scaled_replicas, 55, "Worker replicas never increased under backlog")
+wait_for(lambda: request(f"{receiver}/stats/{run}")["sideEffects"] == 48, 100,
+         "Receiver did not process the entire burst")
+print(f"Delivered 48 events. Queue-depth HPA increased workers from {baseline} to {replicas}.")

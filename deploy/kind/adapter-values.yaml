@@ -1,0 +1,16 @@
+prometheus:
+  url: http://relay-prometheus.relay-system.svc
+  port: 9090
+metricsRelistInterval: 10s
+rules:
+  default: false
+  external:
+    - seriesQuery: 'relay_queue_depth{namespace!="",relay_instance!=""}'
+      resources:
+        overrides:
+          namespace:
+            resource: namespace
+      name:
+        matches: '^relay_queue_depth$'
+        as: relay_queue_depth
+      metricsQuery: 'max by (namespace, relay_instance) (<<.Series>>{<<.LabelMatchers>>})'

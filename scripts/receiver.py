@@ -49,7 +49,8 @@ class Receiver(BaseHTTPRequestHandler):
         name = target.path.removeprefix("/hook/")
         options = parse_qs(target.query)
         status = int(options.get("status", [200])[0])
-        hold = float(options.get("firstHold", [0])[0])
+        first_hold = float(options.get("firstHold", [0])[0])
+        every_hold = float(options.get("hold", [0])[0])
         delivery_id = self.headers["Webhook-Id"]
         event = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         now = time.time()
@@ -63,7 +64,8 @@ class Receiver(BaseHTTPRequestHandler):
                 else:
                     created = datetime.fromisoformat(event["createdAt"]).timestamp()
                     stats["latencyMs"][delivery_id] = (now - created) * 1000
-        if first and hold:
+        hold = first_hold if first and first_hold else every_hold
+        if hold:
             time.sleep(hold)
         try:
             self.reply(status, {})

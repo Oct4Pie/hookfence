@@ -1,0 +1,24 @@
+image:
+  repository: webhook-relay
+  tag: local
+  pullPolicy: IfNotPresent
+# Secret keys are environment variable names. See README and docs/NEXT_STEPS.md.
+existingSecret: webhook-relay-config
+api:
+  replicas: 1
+  kafkaEnabled: false
+worker:
+  replicas: 1
+  concurrency: 4
+  autoscaling:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 8
+    targetQueueDepth: 30
+resources:
+  requests:
+    cpu: 200m
+    memory: 384Mi
+  limits:
+    memory: 768Mi
+allowPrivateHttp: false
