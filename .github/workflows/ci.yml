@@ -60,6 +60,7 @@ jobs:
           terraform -chdir=infra/aws fmt -check -recursive
           terraform -chdir=infra/aws init -backend=false -input=false -lockfile=readonly
           terraform -chdir=infra/aws validate
+          terraform -chdir=infra/aws test
           tflint --chdir=infra/aws
           helm lint --strict deploy/helm/webhook-relay
           helm template relay deploy/helm/webhook-relay |

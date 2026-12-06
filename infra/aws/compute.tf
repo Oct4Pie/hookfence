@@ -106,7 +106,7 @@ resource "aws_ecs_task_definition" "relay" {
       startPeriod = 45
     }
     environment = [
-      { name = "DB_URL", value = "jdbc:postgresql://${aws_db_instance.relay.endpoint}/relay?sslmode=require" },
+      { name = "DB_URL", value = "jdbc:postgresql://${aws_db_instance.relay.endpoint}/relay?sslmode=verify-full&sslrootcert=/app/rds-ca.pem" },
       { name = "DB_USER", value = aws_db_instance.relay.username },
       { name = "REDIS_URL", value = "rediss://${aws_elasticache_replication_group.relay.primary_endpoint_address}:6379" },
       { name = "RELAY_API_ENABLED", value = tostring(each.key == "api") },

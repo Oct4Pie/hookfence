@@ -9,6 +9,7 @@ RUN mvn -B -ntp -s .mvn/settings.xml -DskipTests package
 FROM eclipse-temurin:21-jre AS runtime
 WORKDIR /app
 COPY --from=build /src/target/relay.jar /app/relay.jar
+COPY infra/aws/rds-ca.pem /app/rds-ca.pem
 USER 10001:10001
 EXPOSE 8080 8081
 ENTRYPOINT ["java", "-jar", "/app/relay.jar"]

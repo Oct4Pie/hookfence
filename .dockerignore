@@ -5,3 +5,8 @@
 !.mvn/settings.xml
 !src/
 !src/**
+!infra/
+infra/*
+!infra/aws/
+infra/aws/*
+!infra/aws/rds-ca.pem
