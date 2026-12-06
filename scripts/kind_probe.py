@@ -9,7 +9,7 @@ from urllib.request import Request, urlopen
 api_port, receiver_port, cluster, namespace = sys.argv[1:]
 api = f"http://127.0.0.1:{api_port}"
 receiver = f"http://127.0.0.1:{receiver_port}"
-kube = ["kubectl", "--context", f"kind-{cluster}", "-n", namespace]
+kube = ["kubectl", "--context", f"kind-{cluster}", "--request-timeout=12s"]
 run = uuid.uuid4().hex
 event_type = f"smoke-{run}"
 
@@ -30,25 +30,29 @@ def wait_for(predicate, seconds, message):
             result = predicate()
             if result:
                 return result
-        except (OSError, subprocess.CalledProcessError):
+        except (OSError, subprocess.SubprocessError):
             pass
         time.sleep(1)
     raise SystemExit(message)
 
 
-def kubernetes(*args):
-    return json.loads(subprocess.check_output([*kube, *args], text=True, timeout=15))
+def kubernetes(path):
+    return json.loads(subprocess.check_output([*kube, "get", "--raw", path], text=True,
+                                              stderr=subprocess.PIPE, timeout=15))
+
+
+deployment = f"/apis/apps/v1/namespaces/{namespace}/deployments/relay-worker"
+autoscaler = f"/apis/autoscaling/v2/namespaces/{namespace}/horizontalpodautoscalers/relay-worker"
 
 
 def metric_available():
-    response = kubernetes("get", "--raw",
-        f"/apis/external.metrics.k8s.io/v1beta1/namespaces/{namespace}/relay_queue_depth"
+    response = kubernetes(f"/apis/external.metrics.k8s.io/v1beta1/namespaces/{namespace}/relay_queue_depth"
         "?labelSelector=relay_instance%3Drelay")
     return bool(response["items"])
 
 
 def scaled_replicas():
-    info = kubernetes("get", "deployment", "relay-worker", "-o", "json")
+    info = kubernetes(deployment)
     replicas = info["spec"]["replicas"]
     return replicas if replicas > baseline else None
 
@@ -56,8 +60,8 @@ def scaled_replicas():
 wait_for(lambda: request(f"{api}/v3/api-docs"), 30, "API port forward failed")
 wait_for(lambda: request(f"{receiver}/health"), 30, "Receiver port forward failed")
 wait_for(metric_available, 70, "External queue-depth metric unavailable")
-baseline = kubernetes("get", "hpa", "relay-worker", "-o", "json")["spec"]["minReplicas"]
-wait_for(lambda: kubernetes("get", "deployment", "relay-worker", "-o", "json")["spec"]["replicas"] == baseline,
+baseline = kubernetes(autoscaler)["spec"]["minReplicas"]
+wait_for(lambda: kubernetes(deployment)["spec"]["replicas"] == baseline,
          165, "Workers did not return to the configured minimum before the test")
 endpoint = request(f"{api}/endpoints", {
     "url": f"http://receiver:8090/hook/{run}?hold=1.2",

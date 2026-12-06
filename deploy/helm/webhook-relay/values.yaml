@@ -21,5 +21,6 @@ resources:
     cpu: 200m
     memory: 384Mi
   limits:
+    cpu: "2"
     memory: 768Mi
 allowPrivateHttp: false

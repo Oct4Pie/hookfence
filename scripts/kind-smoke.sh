@@ -12,7 +12,10 @@ if ! kind get clusters | grep -Fxq "$cluster"; then
   kind create cluster --name "$cluster" --wait 120s
 fi
 kind export kubeconfig --name "$cluster" --kubeconfig "$KUBECONFIG"
-kube=(kubectl --context "kind-$cluster" -n "$namespace")
+export HELM_CACHE_HOME="${HELM_CACHE_HOME:-$PWD/.local/helm/cache}"
+export HELM_CONFIG_HOME="${HELM_CONFIG_HOME:-$PWD/.local/helm/config}"
+export HELM_DATA_HOME="${HELM_DATA_HOME:-$PWD/.local/helm/data}"
+kube=(kubectl --cache-dir "$PWD/.local/kube-cache" --context "kind-$cluster" -n "$namespace")
 helm_cluster=(helm --kube-context "kind-$cluster" -n "$namespace")
 
 if [[ ${RELAY_SKIP_IMAGE_BUILD:-0} != 1 ]]; then
