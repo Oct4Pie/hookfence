@@ -469,6 +469,19 @@ class RelayIT {
     }
 
     @Test
+    void rejectsValuesPostgresCannotStoreWithoutReservingTheKey() throws Exception {
+        String key = "invalid-db-value";
+        for (String body : List.of("{\"eventType\":\"bad\\u0000type\",\"payload\":{}}",
+                "{\"eventType\":\"invalid\",\"payload\":{\"name\":\"bad\\u0000name\"}}",
+                "{\"eventType\":\"invalid\",\"payload\":1e200000}")) {
+            var error = json(api("POST", "/events", KEY, body, key), 400);
+            assertThat(error.get("detail").asText()).contains("cannot be represented");
+        }
+        assertThat(count("SELECT count(*) FROM event WHERE idempotency_key = 'invalid-db-value'")).isZero();
+        publish(key, "valid");
+    }
+
+    @Test
     void capsFixedLengthAndChunkedBodiesBeforeAcceptingAnEvent() throws Exception {
         String prefix = "{\"eventType\":\"body-limit\",\"payload\":\"";
         String suffix = "\"}";
