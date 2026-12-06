@@ -1,0 +1,98 @@
+name: webhook-relay
+x-relay-env: &relay-env
+  DB_URL: jdbc:postgresql://postgres:5432/relay
+  DB_USER: relay
+  DB_PASSWORD: local-postgres
+  REDIS_URL: redis://redis:6379
+  RELAY_ALLOW_PRIVATE_HTTP: "true"
+
+x-relay: &relay
+  image: webhook-relay:local
+  build: .
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  healthcheck:
+    test:
+      - CMD
+      - bash
+      - -ec
+      - >-
+        exec 3<>/dev/tcp/127.0.0.1/8081;
+        printf 'GET /actuator/health/readiness HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3;
+        grep -q '^HTTP/1.1 200' <&3
+    interval: 5s
+    timeout: 3s
+    retries: 20
+
+services:
+  api:
+    <<: *relay
+    environment:
+      <<: *relay-env
+      RELAY_WORKERS: "0"
+      RELAY_TENANT_KEYS: demo=local-tenant-key
+      RELAY_ADMIN_KEY: local-admin-key
+      KAFKA_BOOTSTRAP: kafka:9092
+      RELAY_KAFKA_ENABLED: ${RELAY_KAFKA_ENABLED:-false}
+    ports:
+      - "127.0.0.1:${RELAY_API_PORT:-8080}:8080"
+      - "127.0.0.1:${RELAY_METRICS_PORT:-8081}:8081"
+  worker:
+    <<: *relay
+    environment:
+      <<: *relay-env
+      RELAY_API_ENABLED: "false"
+      RELAY_WORKERS: ${RELAY_WORKERS:-4}
+    ports:
+      - "127.0.0.1:${RELAY_WORKER_METRICS_PORT:-8082}:8081"
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: relay
+      POSTGRES_USER: relay
+      POSTGRES_PASSWORD: local-postgres
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U relay -d relay"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+  receiver:
+    image: python:3.13-slim
+    command: ["python", "/fixture/receiver.py"]
+    volumes:
+      - ./scripts/receiver.py:/fixture/receiver.py:ro
+    ports:
+      - "127.0.0.1:${RELAY_RECEIVER_PORT:-8090}:8090"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health')"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+  kafka:
+    image: apache/kafka:3.9.1
+    profiles: [kafka]
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+volumes:
+  database:

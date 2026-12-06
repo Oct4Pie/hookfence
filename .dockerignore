@@ -1,0 +1,7 @@
+**
+!pom.xml
+!checkstyle.xml
+!.mvn/
+!.mvn/settings.xml
+!src/
+!src/**
