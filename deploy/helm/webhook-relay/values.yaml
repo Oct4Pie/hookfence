@@ -2,7 +2,7 @@ image:
   repository: webhook-relay
   tag: local
   pullPolicy: IfNotPresent
-# Secret keys are environment variable names. See README and docs/NEXT_STEPS.md.
+# Secret keys become environment variables. See docs/DEPLOY.md.
 existingSecret: webhook-relay-config
 api:
   replicas: 1

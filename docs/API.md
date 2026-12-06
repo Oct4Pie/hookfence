@@ -1,32 +1,24 @@
-# API and local operations
+# API
 
-## HTTP API
+Send `X-API-Key`. Tenant keys can access their own resources. Admin keys can select a tenant and list deliveries across tenants.
 
-Use the `X-API-Key` header. An event's optional tenant must agree with the tenant key. Admin API clients can specify a tenant and can list deliveries across all tenants.
+- `POST /events` takes `eventType` and JSON `payload`. Send `Idempotency-Key`. A repeated key returns the first committed event and its original job count, even if the payload changes.
+- `POST /endpoints` takes `url` and `subscriptions`. It defaults to `enabled: true` and `ratePerSecond: 10`. Rates may range from 1 to 10,000. The response includes the signing secret once.
+- `GET /endpoints` lists targets. `GET`, `PUT`, and `DELETE /endpoints/{id}` read, replace, and delete one. Include the rate when replacing an endpoint.
+- `GET /deliveries` filters by `state`, `endpointId`, `eventId`, or `tenant` and pages by `limit` and `offset`.
+- `GET /deliveries/{id}/attempts` returns outcomes, HTTP codes, and retry times. `POST /deliveries/{id}/replay` queues a terminal delivery if its endpoint still exists.
 
-| Method and path | Behavior |
-| --- | --- |
-| `POST /events` | Accept `eventType` and JSON `payload`. The `Idempotency-Key` header is required |
-| `POST /endpoints` | Create a target with `url`, `enabled`, `ratePerSecond` and `subscriptions`. Returns the signing secret once |
-| `GET /endpoints`, `GET /endpoints/{id}` | Read endpoints |
-| `PUT /endpoints/{id}`, `DELETE /endpoints/{id}` | Replace endpoint settings or delete the endpoint |
-| `GET /deliveries` | Filter by `state`, `endpointId`, `eventId` and `tenant`. Page with `limit` and `offset` |
-| `GET /deliveries/{id}/attempts` | List attempt outcomes, HTTP codes, and scheduled retries |
-| `POST /deliveries/{id}/replay` | Create a new job for a terminal delivery whose endpoint still exists |
+A 400 response includes a `detail` naming the invalid field or body and the problem. JSON bodies are capped at 1 MiB, including chunked requests. Payloads preserve decimal precision and must fit PostgreSQL JSONB. See `/v3/api-docs` for the generated schema.
 
-Authenticated JSON requests are limited to 1 MiB, including chunked requests. Event payloads preserve decimal precision and must fit PostgreSQL JSONB. Idempotency keys are unique per tenant. Reusing one returns the first committed event and its original job count. A job uses the endpoint configuration at claim time. Disabled endpoints park jobs until reenabled. Deletion cancels outstanding work, though already leased requests can finish.
+## Verify webhooks
 
-## Verify webhooks at the receiver
+Signatures use the UTF-8 secret and HMAC-SHA256 over `timestamp.delivery-id.` followed by the raw body. Read the Unix seconds from `Webhook-Timestamp`, the ID from `Webhook-Id`, and the lowercase hex digest after `v1=` in `Webhook-Signature`. Verify before parsing and reject timestamps outside five minutes. [Python](../examples/verify.py) · [Node](../examples/verify.mjs)
 
-The body contains the event ID, tenant, type, payload, and creation time. `Webhook-Id` identifies the delivery. `Webhook-Timestamp` is Unix time in seconds, and `Webhook-Signature` has the form `v1=<lowercase hex HMAC-SHA256>`. The signed bytes are the UTF-8 string `timestamp.delivery-id.` followed by the raw HTTP body. Use the signing secret as a UTF-8 string.
+Store the delivery ID under a unique constraint in the side-effect transaction. Return 2xx for a retry of a committed effect. External effects need downstream idempotency or an outbox. Delivery is at least once while retries remain, with no ordering guarantee. Replay uses a new ID and may repeat the effect.
 
-- These examples verify the raw body before JSON parsing and reject timestamps outside a five-minute window. [Python](../examples/verify.py), [Node](../examples/verify.mjs)
-- Store the delivery ID under a unique constraint in the same transaction as the side effect. If the ID already exists and its effect committed, return 2xx. External side effects need downstream idempotency or a receiver outbox.
-- The delivery contract is at least once while retry policy permits. Jobs can arrive out of order. A manual replay gets a new delivery ID and can trigger the side effect again.
+## Kafka ingress
 
-## Optional Kafka ingest
-
-Create an `invoice.paid` endpoint subscription if you want a delivery from the sample event. The Kafka topic uses the same tenant and idempotency-key namespace as HTTP.
+Subscribe an endpoint to `invoice.paid` to receive this example. Kafka and HTTP share tenant idempotency keys. Restrict topic writes to trusted producers through broker ACLs.
 
 ```sh
 RELAY_KAFKA_ENABLED=true docker compose --profile kafka up --build --wait
@@ -38,19 +30,8 @@ printf '%s\n' '{"tenant":"demo","idempotencyKey":"kafka-demo-1","eventType":"inv
     --bootstrap-server kafka:9092 --topic relay.events
 ```
 
-Give trusted producers write access to the topic and the relay consumer read access through broker ACLs. An invalid record remains unacknowledged and blocks later offsets on its partition until an operator intervenes.
+## Configuration and metrics
 
-## Configure and inspect
+Connection settings, API keys, worker count, backoff, and other defaults are in [application.yml](../src/main/resources/application.yml). `RELAY_ALLOW_PRIVATE_HTTP` is for local receivers.
 
-| Variables | Effect |
-| --- | --- |
-| `DB_URL`, `DB_USER`, `DB_PASSWORD`, `REDIS_URL` | Service connections |
-| `RELAY_TENANT_KEYS`, `RELAY_ADMIN_KEY` | Comma-separated `tenant=key` pairs and the admin API key and browser password |
-| `RELAY_API_ENABLED`, `RELAY_WORKERS` | API switch and worker slots per process |
-| `RELAY_TIMEOUT`, `RELAY_LEASE`, `RELAY_POLL_MS` | Defaults are 5s, 30s, and 100ms |
-| `RELAY_INITIAL_BACKOFF`, `RELAY_MAX_BACKOFF`, `RELAY_MAX_ATTEMPTS`, `RELAY_DISABLE_AFTER` | Defaults are 1s, 1h, 8 attempts, and 10 consecutive failures |
-| `RELAY_ALLOW_PRIVATE_HTTP` | Enables private and plain HTTP destinations for local testing. Defaults to false |
-| `RELAY_KAFKA_ENABLED`, `KAFKA_BOOTSTRAP`, `KAFKA_GROUP`, `RELAY_KAFKA_TOPIC` | Listener, broker, group, and topic |
-| `SERVER_PORT`, `MANAGEMENT_PORT` | API and management ports, default 8080 and 8081 inside the container |
-
-Scrape [API metrics](http://localhost:8081/actuator/prometheus) and [worker metrics](http://localhost:8082/actuator/prometheus) with plain `docker compose up --build --wait`. If you used the demo launcher, find the assigned ports with `docker compose --project-name PROJECT port api 8081` and the same command with `worker 8081`. `relay_queue_depth` counts claimable jobs. The histogram `relay_delivery_latency_seconds` measures time to committed success. Divide the rate of `relay_delivery_attempts_total{outcome="SUCCESS"}` by the rate of all its outcomes for the attempt success rate. `relay_delivery_retries_total` counts attempted retries. JSON logs include event and delivery IDs.
+With Compose, scrape `/actuator/prometheus` on API port 8081 and worker port 8082. With the demo, use `docker compose --project-name PROJECT port api 8081` and repeat for `worker`. Queue depth counts claimable jobs. The latency histogram ends at committed success. Divide the rate of successful attempts by the rate of all attempts for the success ratio. Retries have their own counter, and logs carry the event and delivery IDs.
