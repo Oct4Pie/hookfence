@@ -15,39 +15,45 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestBodyAdviceAd
 
 @ControllerAdvice(assignableTypes = RelayApi.class)
 public class JsonBodyLimit extends RequestBodyAdviceAdapter {
-    static final int MAX_BYTES = 1024 * 1024;
+  static final int MAX_BYTES = 1024 * 1024;
 
-    @Override
-    public boolean supports(MethodParameter parameter, Type targetType,
-                            Class<? extends HttpMessageConverter<?>> converterType) {
-        return true;
+  @Override
+  public boolean supports(
+      MethodParameter parameter,
+      Type targetType,
+      Class<? extends HttpMessageConverter<?>> converterType) {
+    return true;
+  }
+
+  @Override
+  public HttpInputMessage beforeBodyRead(
+      HttpInputMessage input,
+      MethodParameter parameter,
+      Type targetType,
+      Class<? extends HttpMessageConverter<?>> converterType)
+      throws IOException {
+    if (input.getHeaders().getContentLength() > MAX_BYTES) {
+      throw tooLarge();
     }
-
-    @Override
-    public HttpInputMessage beforeBodyRead(HttpInputMessage input, MethodParameter parameter, Type targetType,
-                                           Class<? extends HttpMessageConverter<?>> converterType) throws IOException {
-        if (input.getHeaders().getContentLength() > MAX_BYTES) {
-            throw tooLarge();
-        }
-        // The extra byte distinguishes an exact-limit body from an oversized stream.
-        byte[] body = input.getBody().readNBytes(MAX_BYTES + 1);
-        if (body.length > MAX_BYTES) {
-            throw tooLarge();
-        }
-        return new HttpInputMessage() {
-            @Override
-            public HttpHeaders getHeaders() {
-                return input.getHeaders();
-            }
-
-            @Override
-            public InputStream getBody() {
-                return new ByteArrayInputStream(body);
-            }
-        };
+    // The extra byte distinguishes an exact-limit body from an oversized stream.
+    byte[] body = input.getBody().readNBytes(MAX_BYTES + 1);
+    if (body.length > MAX_BYTES) {
+      throw tooLarge();
     }
+    return new HttpInputMessage() {
+      @Override
+      public HttpHeaders getHeaders() {
+        return input.getHeaders();
+      }
 
-    private static ResponseStatusException tooLarge() {
-        return new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "JSON request exceeds 1 MiB");
-    }
+      @Override
+      public InputStream getBody() {
+        return new ByteArrayInputStream(body);
+      }
+    };
+  }
+
+  private static ResponseStatusException tooLarge() {
+    return new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "JSON request exceeds 1 MiB");
+  }
 }

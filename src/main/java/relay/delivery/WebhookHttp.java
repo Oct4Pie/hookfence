@@ -28,82 +28,98 @@ import relay.store.DeliveryQueue.Outcome;
 
 @Component
 public class WebhookHttp {
-    private final CloseableHttpClient client;
-    private final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(1,
-            Thread.ofPlatform().daemon().name("http-deadlines").factory());
-    private final RelaySettings settings;
-    private final TargetPolicy policy;
+  private final CloseableHttpClient client;
+  private final ScheduledThreadPoolExecutor deadlines =
+      new ScheduledThreadPoolExecutor(
+          1, Thread.ofPlatform().daemon().name("http-deadlines").factory());
+  private final RelaySettings settings;
+  private final TargetPolicy policy;
 
-    public WebhookHttp(RelaySettings settings, TargetPolicy policy) {
-        this.settings = settings;
-        this.policy = policy;
-        deadlines.setRemoveOnCancelPolicy(true);
-        Timeout timeout = Timeout.ofMilliseconds(settings.timeout().toMillis());
-        var http1 = Http1Config.custom().setMaxHeaderCount(64).setMaxLineLength(8192).build();
-        var connections = ManagedHttpClientConnectionFactory.builder().http1Config(http1).build();
-        var manager = PoolingHttpClientConnectionManagerBuilder.create()
-                .setConnectionFactory(connections)
-                .setMaxConnTotal(Math.max(1, settings.workers()))
-                .setMaxConnPerRoute(Math.max(1, settings.workers()))
-                .setDefaultConnectionConfig(ConnectionConfig.custom()
-                        .setSocketTimeout(timeout).setConnectTimeout(timeout).build())
-                .setDnsResolver(new DnsResolver() {
-                    @Override
-                    public InetAddress[] resolve(String host) throws UnknownHostException {
-                        return policy.resolve(host);
-                    }
+  public WebhookHttp(RelaySettings settings, TargetPolicy policy) {
+    this.settings = settings;
+    this.policy = policy;
+    deadlines.setRemoveOnCancelPolicy(true);
+    Timeout timeout = Timeout.ofMilliseconds(settings.timeout().toMillis());
+    var http1 = Http1Config.custom().setMaxHeaderCount(64).setMaxLineLength(8192).build();
+    var connections = ManagedHttpClientConnectionFactory.builder().http1Config(http1).build();
+    var manager =
+        PoolingHttpClientConnectionManagerBuilder.create()
+            .setConnectionFactory(connections)
+            .setMaxConnTotal(Math.max(1, settings.workers()))
+            .setMaxConnPerRoute(Math.max(1, settings.workers()))
+            .setDefaultConnectionConfig(
+                ConnectionConfig.custom()
+                    .setSocketTimeout(timeout)
+                    .setConnectTimeout(timeout)
+                    .build())
+            .setDnsResolver(
+                new DnsResolver() {
+                  @Override
+                  public InetAddress[] resolve(String host) throws UnknownHostException {
+                    return policy.resolve(host);
+                  }
 
-                    @Override
-                    public String resolveCanonicalHostname(String host) {
-                        return host;
-                    }
-                }).build();
-        client = HttpClients.custom().setConnectionManager(manager)
-                .setDefaultRequestConfig(RequestConfig.custom().setResponseTimeout(timeout)
-                        .setConnectionRequestTimeout(timeout).build())
-                .disableRedirectHandling().disableAutomaticRetries().disableCookieManagement()
-                .disableContentCompression().build();
+                  @Override
+                  public String resolveCanonicalHostname(String host) {
+                    return host;
+                  }
+                })
+            .build();
+    client =
+        HttpClients.custom()
+            .setConnectionManager(manager)
+            .setDefaultRequestConfig(
+                RequestConfig.custom()
+                    .setResponseTimeout(timeout)
+                    .setConnectionRequestTimeout(timeout)
+                    .build())
+            .disableRedirectHandling()
+            .disableAutomaticRetries()
+            .disableCookieManagement()
+            .disableContentCompression()
+            .build();
+  }
+
+  public Outcome send(Job job) {
+    URI url;
+    try {
+      url = policy.validate(job.url());
+    } catch (IllegalArgumentException e) {
+      return new Outcome(null, "BLOCKED_URL");
     }
-
-    public Outcome send(Job job) {
-        URI url;
+    HttpPost request = new HttpPost(url);
+    long timestamp = Instant.now().getEpochSecond();
+    request.setHeader("Webhook-Id", job.id().toString());
+    request.setHeader("Webhook-Timestamp", Long.toString(timestamp));
+    request.setHeader(
+        "Webhook-Signature",
+        "v1=" + Signatures.sign(job.secret(), timestamp, job.id(), job.body()));
+    request.setEntity(new StringEntity(job.body(), ContentType.APPLICATION_JSON));
+    var deadline =
+        deadlines.schedule(request::cancel, settings.timeout().toMillis(), TimeUnit.MILLISECONDS);
+    ClassicHttpResponse response = null;
+    try {
+      response = client.executeOpen(null, request, null);
+      int code = response.getCode();
+      return new Outcome(code, code >= 200 && code < 300 ? "SUCCESS" : "HTTP_ERROR");
+    } catch (IOException e) {
+      return new Outcome(null, request.isCancelled() ? "TIMEOUT" : "IO_ERROR");
+    } finally {
+      deadline.cancel(false);
+      // A body or cleanup failure must not turn a received 2xx into a retry.
+      if (response != null) {
+        request.cancel();
         try {
-            url = policy.validate(job.url());
-        } catch (IllegalArgumentException e) {
-            return new Outcome(null, "BLOCKED_URL");
+          response.close();
+        } catch (IOException ignored) {
         }
-        HttpPost request = new HttpPost(url);
-        long timestamp = Instant.now().getEpochSecond();
-        request.setHeader("Webhook-Id", job.id().toString());
-        request.setHeader("Webhook-Timestamp", Long.toString(timestamp));
-        request.setHeader("Webhook-Signature", "v1=" + Signatures.sign(job.secret(), timestamp, job.id(), job.body()));
-        request.setEntity(new StringEntity(job.body(), ContentType.APPLICATION_JSON));
-        var deadline = deadlines.schedule(request::cancel, settings.timeout().toMillis(), TimeUnit.MILLISECONDS);
-        ClassicHttpResponse response = null;
-        try {
-            response = client.executeOpen(null, request, null);
-            int code = response.getCode();
-            return new Outcome(code, code >= 200 && code < 300 ? "SUCCESS" : "HTTP_ERROR");
-        } catch (IOException e) {
-            return new Outcome(null, request.isCancelled() ? "TIMEOUT" : "IO_ERROR");
-        } finally {
-            deadline.cancel(false);
-            // After headers, the status is definitive. Abort any untrusted body and ignore
-            // cleanup errors from that cancellation instead of retrying an accepted delivery.
-            if (response != null) {
-                request.cancel();
-                try {
-                    response.close();
-                } catch (IOException ignored) {
-                    // The connection is already cancelled.
-                }
-            }
-        }
+      }
     }
+  }
 
-    @PreDestroy
-    void close() throws IOException {
-        deadlines.shutdownNow();
-        client.close();
-    }
+  @PreDestroy
+  void close() throws IOException {
+    deadlines.shutdownNow();
+    client.close();
+  }
 }

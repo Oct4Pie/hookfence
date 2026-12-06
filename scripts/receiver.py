@@ -1,4 +1,5 @@
 """Local receiver fixture with controllable failures and in-memory idempotency."""
+
 import base64
 import json
 import threading
@@ -64,18 +65,22 @@ class Receiver(BaseHTTPRequestHandler):
         event = json.loads(raw_body)
         now = time.time()
         with lock:
-            stats = records.setdefault(name, {"latencyMs": {}, "duplicates": 0, "arrivals": []})
+            stats = records.setdefault(
+                name, {"latencyMs": {}, "duplicates": 0, "arrivals": []}
+            )
             first = not stats["arrivals"]
             if first and "firstStatus" in options:
                 status = int(options["firstStatus"][0])
             stats["arrivals"].append(now)
             if "capture" in options:
-                stats.setdefault("captured", []).append({
-                    "id": delivery_id,
-                    "timestamp": self.headers["Webhook-Timestamp"],
-                    "signature": self.headers["Webhook-Signature"],
-                    "body": base64.b64encode(raw_body).decode("ascii"),
-                })
+                stats.setdefault("captured", []).append(
+                    {
+                        "id": delivery_id,
+                        "timestamp": self.headers["Webhook-Timestamp"],
+                        "signature": self.headers["Webhook-Signature"],
+                        "body": base64.b64encode(raw_body).decode("ascii"),
+                    }
+                )
             if 200 <= status < 300:
                 if delivery_id in stats["latencyMs"]:
                     stats["duplicates"] += 1
@@ -87,8 +92,13 @@ class Receiver(BaseHTTPRequestHandler):
             time.sleep(hold)
         try:
             location = "/hook/redirect-destination" if "redirect" in options else None
-            self.reply(status, {}, float(options.get("slowBody", [0])[0]), location,
-                       int(options.get("headers", [0])[0]))
+            self.reply(
+                status,
+                {},
+                float(options.get("slowBody", [0])[0]),
+                location,
+                int(options.get("headers", [0])[0]),
+            )
         except (BrokenPipeError, ConnectionResetError):
             pass
 

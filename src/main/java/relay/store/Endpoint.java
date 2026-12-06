@@ -13,23 +13,26 @@ import java.util.UUID;
 
 @Entity
 public class Endpoint {
-    @Id
-    UUID id;
-    @Column(length = 100)
-    String tenant;
-    @Column(length = 2048)
-    String url;
-    @Column(length = 120)
-    String secret;
-    boolean enabled;
-    int ratePerSecond;
-    boolean deleted;
-    @Version
-    Long version;
-    @ElementCollection
-    @CollectionTable(name = "subscription", joinColumns = @JoinColumn(name = "endpoint_id"))
-    @Column(name = "event_type", length = 100)
-    Set<String> subscriptions = new HashSet<>();
+  @Id UUID id;
 
-    protected Endpoint() {}
+  @Column(length = 100)
+  String tenant;
+
+  @Column(length = 2048)
+  String url;
+
+  @Column(length = 120)
+  String secret;
+
+  boolean enabled;
+  int ratePerSecond;
+  boolean deleted;
+  @Version Long version;
+
+  @ElementCollection
+  @CollectionTable(name = "subscription", joinColumns = @JoinColumn(name = "endpoint_id"))
+  @Column(name = "event_type", length = 100)
+  Set<String> subscriptions = new HashSet<>();
+
+  protected Endpoint() {}
 }

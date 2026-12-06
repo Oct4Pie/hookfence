@@ -1,4 +1,5 @@
 """Paced, open-loop publish workload for the Compose stack."""
+
 import argparse
 import concurrent.futures
 import json
@@ -9,11 +10,15 @@ import uuid
 from urllib.request import Request, urlopen
 
 
-def request(url, payload=None, key=None, tenant_key="local-tenant-key"):
-    headers = {"X-API-Key": tenant_key, "Content-Type": "application/json"}
+def request(url, payload=None, key=None):
+    headers = {"X-API-Key": "local-tenant-key", "Content-Type": "application/json"}
     if key is not None:
         headers["Idempotency-Key"] = key
-    data = json.dumps(payload, separators=(",", ":")).encode() if payload is not None else None
+    data = (
+        json.dumps(payload, separators=(",", ":")).encode()
+        if payload is not None
+        else None
+    )
     with urlopen(Request(url, data=data, headers=headers), timeout=10) as response:
         return json.load(response)
 
@@ -22,8 +27,10 @@ def quantiles(values):
     if not values:
         return {}
     ordered = sorted(values)
-    return {f"p{pct}": round(ordered[math.ceil(len(ordered) * pct / 100) - 1], 2)
-            for pct in (50, 95, 99)}
+    return {
+        f"p{pct}": round(ordered[math.ceil(len(ordered) * pct / 100) - 1], 2)
+        for pct in (50, 95, 99)
+    }
 
 
 def main():
@@ -40,15 +47,24 @@ def main():
         parser.error("rate, duration, client count and drain timeout must be positive")
 
     name = "load-" + uuid.uuid4().hex
-    request(f"{args.api}/endpoints", {
-        "url": f"{args.receiver_from_worker}/hook/{name}", "enabled": True, "ratePerSecond": 10000,
-        "subscriptions": [name],
-    })
+    request(
+        f"{args.api}/endpoints",
+        {
+            "url": f"{args.receiver_from_worker}/hook/{name}",
+            "enabled": True,
+            "ratePerSecond": 10000,
+            "subscriptions": [name],
+        },
+    )
     planned = args.seconds * args.rate
     start = time.monotonic()
 
     def publish(index):
-        request(f"{args.api}/events", {"eventType": name, "payload": {"index": index}}, f"{name}-{index}")
+        request(
+            f"{args.api}/events",
+            {"eventType": name, "payload": {"index": index}},
+            f"{name}-{index}",
+        )
         return time.monotonic()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.clients) as executor:
@@ -73,21 +89,28 @@ def main():
         if stats["sideEffects"] >= len(success) or time.monotonic() >= deadline:
             break
         time.sleep(0.2)
-    print(json.dumps({
-        "eventType": name,
-        "offeredPerSecond": args.rate,
-        "scheduledSeconds": args.seconds,
-        "publishElapsedSeconds": round(publish_time, 3),
-        "accepted": len(success),
-        "acceptedPerSecond": round(len(success) / publish_time, 2),
-        "acceptedInScheduledWindow": sum(stamp < start + args.seconds for stamp in success),
-        "receiverRequests": stats["requests"],
-        "receiverDeliveries": stats["sideEffects"],
-        "receiverDuplicates": stats["duplicates"],
-        "endToEndDeliveryMs": quantiles(stats["latencyMs"]),
-        "publishErrors": len(errors),
-        "errorExamples": errors[:10],
-    }, indent=2))
+    print(
+        json.dumps(
+            {
+                "eventType": name,
+                "offeredPerSecond": args.rate,
+                "scheduledSeconds": args.seconds,
+                "publishElapsedSeconds": round(publish_time, 3),
+                "accepted": len(success),
+                "acceptedPerSecond": round(len(success) / publish_time, 2),
+                "acceptedInScheduledWindow": sum(
+                    stamp < start + args.seconds for stamp in success
+                ),
+                "receiverRequests": stats["requests"],
+                "receiverDeliveries": stats["sideEffects"],
+                "receiverDuplicates": stats["duplicates"],
+                "endToEndDeliveryMs": quantiles(stats["latencyMs"]),
+                "publishErrors": len(errors),
+                "errorExamples": errors[:10],
+            },
+            indent=2,
+        )
+    )
     return 0 if not errors and stats["sideEffects"] == planned else 1
 
 

@@ -1,42 +1,90 @@
 <!doctype html>
 <html lang="en" xmlns:th="http://www.thymeleaf.org">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Webhook deliveries</title>
-  <style>
-    body { font: 1rem system-ui, sans-serif; max-width: 72rem; padding: 1.5rem; margin: auto; color: #122238; }
-    table { width: 100%; border-collapse: collapse; margin: 1rem 0; }
-    td, th { padding: .65rem; text-align: left; border-bottom: 1px solid #d4dce5; }
-    label, nav a { margin-right: 1rem; }
-  </style>
-</head>
-<body>
-<h1>Webhook deliveries</h1>
-<form method="get" th:action="@{/admin}">
-  <label>Tenant <input name="tenant" th:value="${tenant}"></label>
-  <label>State <select name="state">
-    <option value="">All states</option>
-    <option th:each="choice : ${states}" th:value="${choice}" th:text="${choice}"
-            th:selected="${choice == state}"></option>
-  </select></label>
-  <button>Filter</button>
-</form>
-<p th:if="${deliveries.isEmpty()}">No deliveries match.</p>
-<table th:unless="${deliveries.isEmpty()}">
-  <thead><tr><th>Delivery</th><th>Tenant</th><th>State</th><th>Attempts</th><th>Created</th></tr></thead>
-  <tbody>
-    <tr th:each="d, row : ${deliveries}" th:if="${row.index < 50}">
-      <td><a th:href="@{/admin/deliveries/{id}(id=${d.id})}" th:text="${d.id}"></a></td>
-      <td th:text="${d.tenant}"></td><td th:text="${d.state}"></td>
-      <td th:text="${d.attempts}"></td><td th:text="${d.createdAt}"></td>
-    </tr>
-  </tbody>
-</table>
-<nav aria-label="Pages">
-  <a th:if="${offset >= 50}" th:href="@{/admin(tenant=${tenant},state=${state},offset=${offset - 50})}">Previous</a>
-  <a th:if="${deliveries.size() > 50 and offset < 100000}"
-     th:href="@{/admin(tenant=${tenant},state=${state},offset=${offset + 50})}">Next</a>
-</nav>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Webhook deliveries</title>
+    <style>
+      body {
+        font:
+          1rem system-ui,
+          sans-serif;
+        max-width: 72rem;
+        padding: 1.5rem;
+        margin: auto;
+        color: #122238;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 1rem 0;
+      }
+      td,
+      th {
+        padding: 0.65rem;
+        text-align: left;
+        border-bottom: 1px solid #d4dce5;
+      }
+      label,
+      nav a {
+        margin-right: 1rem;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Webhook deliveries</h1>
+    <form method="get" th:action="@{/admin}">
+      <label>Tenant <input name="tenant" th:value="${tenant}" /></label>
+      <label
+        >State
+        <select name="state">
+          <option value="">All states</option>
+          <option
+            th:each="choice : ${states}"
+            th:value="${choice}"
+            th:text="${choice}"
+            th:selected="${choice == state}"
+          ></option></select
+      ></label>
+      <button>Filter</button>
+    </form>
+    <p th:if="${deliveries.isEmpty()}">No deliveries match.</p>
+    <table th:unless="${deliveries.isEmpty()}">
+      <thead>
+        <tr>
+          <th>Delivery</th>
+          <th>Tenant</th>
+          <th>State</th>
+          <th>Attempts</th>
+          <th>Created</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr th:each="d, row : ${deliveries}" th:if="${row.index < 50}">
+          <td>
+            <a
+              th:href="@{/admin/deliveries/{id}(id=${d.id})}"
+              th:text="${d.id}"
+            ></a>
+          </td>
+          <td th:text="${d.tenant}"></td>
+          <td th:text="${d.state}"></td>
+          <td th:text="${d.attempts}"></td>
+          <td th:text="${d.createdAt}"></td>
+        </tr>
+      </tbody>
+    </table>
+    <nav aria-label="Pages">
+      <a
+        th:if="${offset >= 50}"
+        th:href="@{/admin(tenant=${tenant},state=${state},offset=${offset - 50})}"
+        >Previous</a
+      >
+      <a
+        th:if="${deliveries.size() > 50 and offset < 100000}"
+        th:href="@{/admin(tenant=${tenant},state=${state},offset=${offset + 50})}"
+        >Next</a
+      >
+    </nav>
+  </body>
 </html>
