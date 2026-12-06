@@ -278,8 +278,10 @@ class RelayIT {
         var partition = new TopicPartition(TOPIC, 0);
         String message = "{\"tenant\":\"demo\",\"idempotencyKey\":\"kafka-key\",\"eventType\":\"kafka\",\"payload\":{}}";
         try (var admin = Admin.create(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()));
-             var producer = new KafkaProducer<>(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()),
-                     new StringSerializer(), new StringSerializer())) {
+             var producer = new KafkaProducer<>(Map.of("bootstrap.servers", KAFKA.getBootstrapServers(),
+                     "compression.type", "lz4"), new StringSerializer(), new StringSerializer());
+             var duplicate = new KafkaProducer<>(Map.of("bootstrap.servers", KAFKA.getBootstrapServers(),
+                     "compression.type", "snappy"), new StringSerializer(), new StringSerializer())) {
             ensureTopic(admin);
             // The sequence advances on each insert attempt even when the transaction rolls back.
             sql.sql("CREATE SEQUENCE ingest_probe").update();
@@ -312,7 +314,7 @@ class RelayIT {
             String original = sql.sql("SELECT id FROM event WHERE idempotency_key = 'kafka-key'")
                     .query(UUID.class).single().toString();
             assertThat(publish("kafka-key", "different").get("id").asText()).isEqualTo(original);
-            producer.send(new ProducerRecord<>(TOPIC, message)).get(10, TimeUnit.SECONDS);
+            duplicate.send(new ProducerRecord<>(TOPIC, message)).get(10, TimeUnit.SECONDS);
             await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(
                     admin.listConsumerGroupOffsets(GROUP).partitionsToOffsetAndMetadata()
                             .get(5, TimeUnit.SECONDS).get(partition).offset()).isEqualTo(2));
