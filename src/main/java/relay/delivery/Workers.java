@@ -120,6 +120,10 @@ public class Workers implements SmartLifecycle {
             queue.defer(job, Duration.ofMillis(wait));
             return;
         }
+        if (!queue.canSend(job, settings.timeout())) {
+            queue.defer(job, Duration.ZERO);
+            return;
+        }
         if (job.attempts() > 1) {
             metrics.counter("relay.delivery.retries").increment();
         }

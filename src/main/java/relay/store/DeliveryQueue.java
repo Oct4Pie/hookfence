@@ -112,6 +112,17 @@ public class DeliveryQueue {
                 """).param("max", maxAttempts).update();
     }
 
+    public boolean canSend(Job job, Duration timeout) {
+        return sql.sql("""
+                SELECT EXISTS (
+                    SELECT 1 FROM delivery
+                    WHERE id = :id AND lease_token = :token
+                      AND lease_until > clock_timestamp() + :millis * interval '1 millisecond'
+                )
+                """).param("id", job.id()).param("token", job.token()).param("millis", timeout.toMillis())
+                .query(Boolean.class).single();
+    }
+
     public long depth(int maxAttempts) {
         return sql.sql("""
                 SELECT count(*) FROM delivery d JOIN endpoint e ON e.id = d.endpoint_id

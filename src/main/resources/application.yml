@@ -7,7 +7,10 @@ spring:
   jpa:
     open-in-view: false
     hibernate.ddl-auto: validate
-  data.redis.url: ${REDIS_URL:redis://localhost:6379}
+  data.redis:
+    url: ${REDIS_URL:redis://localhost:6379}
+    connect-timeout: 1s
+    timeout: 1s
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
     consumer:
