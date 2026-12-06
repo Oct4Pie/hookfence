@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Delivery attempts</title>
+  <style>
+    body { font: 1rem system-ui, sans-serif; max-width: 72rem; padding: 1.5rem; margin: auto; color: #122238; }
+    table { width: 100%; border-collapse: collapse; margin: 1rem 0; }
+    td, th { padding: .65rem; text-align: left; border-bottom: 1px solid #d4dce5; }
+  </style>
+</head>
+<body>
+<a th:href="@{/admin}">All deliveries</a>
+<h1>Delivery attempts</h1>
+<dl>
+  <dt>Delivery</dt><dd th:text="${delivery.id}"></dd>
+  <dt>Event</dt><dd th:text="${delivery.eventId}"></dd>
+  <dt>Endpoint</dt><dd th:text="${delivery.url}"></dd>
+  <dt>State</dt><dd th:text="${delivery.state}"></dd>
+</dl>
+<form th:if="${delivery.state.name() == 'SUCCEEDED' or delivery.state.name() == 'DEAD'}" method="post"
+      th:action="@{/admin/deliveries/{id}/replay(id=${delivery.id})}">
+  <button>Replay as a new delivery</button>
+</form>
+<p th:if="${attempts.isEmpty()}">No attempts yet.</p>
+<table th:unless="${attempts.isEmpty()}">
+  <thead><tr><th>Attempt</th><th>HTTP code</th><th>Outcome</th><th>Started</th><th>Finished</th></tr></thead>
+  <tbody>
+    <tr th:each="a : ${attempts}">
+      <td th:text="${a.number}"></td><td th:text="${a.responseCode}"></td><td th:text="${a.outcome}"></td>
+      <td th:text="${a.startedAt}"></td><td th:text="${a.finishedAt}"></td>
+    </tr>
+  </tbody>
+</table>
+</body>
+</html>
