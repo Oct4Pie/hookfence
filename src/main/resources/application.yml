@@ -1,0 +1,39 @@
+spring:
+  application.name: webhook-relay
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/relay}
+    username: ${DB_USER:relay}
+    password: ${DB_PASSWORD:}
+  jpa:
+    open-in-view: false
+    hibernate.ddl-auto: validate
+  data.redis.url: ${REDIS_URL:redis://localhost:6379}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
+    consumer:
+      group-id: ${KAFKA_GROUP:relay-ingest}
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+    listener.ack-mode: manual_immediate
+management:
+  server.port: ${MANAGEMENT_PORT:8081}
+  endpoints.web.exposure.include: health,prometheus
+  endpoint.health:
+    probes.enabled: true
+    group.readiness.include: readinessState,db,redis
+logging.structured.format.console: ecs
+relay:
+  tenant-keys: ${RELAY_TENANT_KEYS:}
+  admin-key: ${RELAY_ADMIN_KEY:}
+  api-enabled: ${RELAY_API_ENABLED:true}
+  workers: ${RELAY_WORKERS:4}
+  poll-ms: ${RELAY_POLL_MS:100}
+  lease: ${RELAY_LEASE:30s}
+  timeout: ${RELAY_TIMEOUT:5s}
+  initial-backoff: ${RELAY_INITIAL_BACKOFF:1s}
+  max-backoff: ${RELAY_MAX_BACKOFF:1h}
+  max-attempts: ${RELAY_MAX_ATTEMPTS:8}
+  disable-after: ${RELAY_DISABLE_AFTER:10}
+  allow-private-http: ${RELAY_ALLOW_PRIVATE_HTTP:false}
+  kafka-enabled: ${RELAY_KAFKA_ENABLED:false}
+  kafka-topic: ${RELAY_KAFKA_TOPIC:relay.events}
