@@ -32,4 +32,4 @@ Spring Boot runs the API and workers in separate processes. SQL handles leasing 
 
 ## License
 
-No license has been specified.
+[MIT](LICENSE).
