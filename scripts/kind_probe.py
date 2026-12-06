@@ -59,13 +59,17 @@ wait_for(metric_available, 70, "External queue-depth metric unavailable")
 baseline = kubernetes("get", "hpa", "relay-worker", "-o", "json")["spec"]["minReplicas"]
 wait_for(lambda: kubernetes("get", "deployment", "relay-worker", "-o", "json")["spec"]["replicas"] == baseline,
          165, "Workers did not return to the configured minimum before the test")
-request(f"{api}/endpoints", {
+endpoint = request(f"{api}/endpoints", {
     "url": f"http://receiver:8090/hook/{run}?hold=1.2",
     "enabled": True, "ratePerSecond": 1000, "subscriptions": [event_type],
 })
 for i in range(48):
     request(f"{api}/events", {"eventType": event_type, "payload": {"sequence": i}}, f"{run}-{i}")
 replicas = wait_for(scaled_replicas, 55, "Worker replicas never increased under backlog")
-wait_for(lambda: request(f"{receiver}/stats/{run}")["sideEffects"] == 48, 100,
-         "Receiver did not process the entire burst")
+endpoint_id = endpoint["endpoint"]["id"]
+deliveries = f"{api}/deliveries?endpointId={endpoint_id}&state=SUCCEEDED&limit=100"
+wait_for(lambda: len(request(deliveries)) == 48, 100, "The relay did not record all 48 successes")
+stats = request(f"{receiver}/stats/{run}")
+if stats["sideEffects"] != 48 or stats["duplicates"] != 0:
+    raise SystemExit(f"Unexpected receiver counts: {stats['sideEffects']} effects, {stats['duplicates']} duplicates")
 print(f"Delivered 48 events. Queue-depth HPA increased workers from {baseline} to {replicas}.")
