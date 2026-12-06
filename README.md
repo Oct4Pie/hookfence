@@ -71,12 +71,12 @@ Scrape [API metrics](http://localhost:8081/actuator/prometheus) and [worker metr
 
 ## Build and verify
 
-This project was built with AI coding agents. The Java 21 build uses Checkstyle, JUnit, and Testcontainers with PostgreSQL, Redis, Kafka, and a controllable receiver. The integration suite kills a real worker container. The local GitHub Actions workflow runs the tests, validates Terraform and Helm, and exercises the worker autoscaler on kind.
+Run the same application verification command as CI from a fresh clone.
 
 ```sh
 scripts/test.sh
-scripts/kind-smoke.sh
-python3 scripts/load.py --rate 100 --seconds 30
 ```
 
-Maven tests need a JDK 21 installation and Docker. The Kubernetes smoke test also needs kind, kubectl, and Helm. See the [design](docs/DESIGN.md), [review guide](docs/REVIEW_GUIDE.md), [local measurements](docs/RESULTS.md), and [deployment commands](docs/NEXT_STEPS.md).
+Install JDK 21, Maven, Python 3, Node.js, and a running Docker engine. The script builds the app, runs Checkstyle and the Java suites, and checks both receiver signature examples. Testcontainers starts and removes its own PostgreSQL, Redis, Kafka, receiver, and worker containers. The suite uses local defaults for ports and configuration.
+
+Run `scripts/kind-smoke.sh` for the Kubernetes smoke test or `python3 scripts/load.py --rate 100 --seconds 30` against a running Compose stack for a load sample. See the [design](docs/DESIGN.md), [test coverage and review guide](docs/REVIEW_GUIDE.md), [local measurements](docs/RESULTS.md), and [deployment commands](docs/NEXT_STEPS.md).

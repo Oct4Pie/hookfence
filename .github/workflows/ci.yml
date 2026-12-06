@@ -14,13 +14,22 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Java lint, type checks, Testcontainers and receiver signature examples
+      - name: Run the documented local test command
         run: scripts/test.sh
       - name: Check Python and shell scripts
         run: |
           python3 -m compileall -q scripts examples
           for script in scripts/*.sh; do bash -n "$script"; done
           node --check examples/verify.mjs
+      - name: Collect test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: application-test-reports
+          path: |
+            target/surefire-reports/
+            target/failsafe-reports/
+          if-no-files-found: ignore
   infrastructure:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

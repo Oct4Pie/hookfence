@@ -26,9 +26,20 @@ docker compose -p webhook-relay-bench exec -T postgres psql -U relay -d relay -A
 docker compose -p webhook-relay-bench stop
 ```
 
-## Failure behavior
+## Application tests
 
-- All 3 unit tests and 8 integration tests passed. Integration ran against Docker-backed PostgreSQL, Redis, Kafka, and the receiver.
+Both runs used `scripts/test.sh` on the hardware above. The second pass built from an empty Maven output directory. Integration ran with Testcontainers, PostgreSQL 16, Redis 7, Kafka 3.9.1, the Python receiver, and the packaged Java worker.
+
+| JUnit suite | First pass | Second pass |
+| --- | ---: | ---: |
+| Unit | 3 | 4 |
+| PostgreSQL queue integration | 0 | 6 |
+| End-to-end integration | 8 | 17 |
+| **Total** | **11** | **27** |
+
+Both measured runs passed with zero failures or skips. The Python and Node receiver signature examples also passed and are outside the JUnit count. Line and branch coverage were not measured.
+
+## Failure behavior
 - Sending 100 concurrent requests with the same key produced one event row and one delivery job.
 - The receiver returned HTTP 500 three times. Attempt history showed each retry in its scheduled jitter band, no start before its scheduled retry time, and a terminal dead-letter state.
 - Killing the worker after the receiver recorded an effect produced two requests with the same delivery ID, one deduplicated request, and one effect. The replacement worker recorded success.
