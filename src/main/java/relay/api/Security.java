@@ -24,6 +24,8 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.User;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.crypto.password.Pbkdf2PasswordEncoder;
 import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
@@ -35,10 +37,15 @@ import relay.RelaySettings;
         in = io.swagger.v3.oas.annotations.enums.SecuritySchemeIn.HEADER, paramName = "X-API-Key")
 public class Security {
     @Bean
-    InMemoryUserDetailsManager adminUser(RelaySettings settings) {
+    PasswordEncoder adminPasswordEncoder() {
+        return Pbkdf2PasswordEncoder.defaultsForSpringSecurity_v5_8();
+    }
+
+    @Bean
+    InMemoryUserDetailsManager adminUser(RelaySettings settings, PasswordEncoder encoder) {
         String password = settings.adminKey().isBlank() ? UUID.randomUUID().toString() : settings.adminKey();
         return new InMemoryUserDetailsManager(User.withUsername("admin")
-                .password("{noop}" + password).roles("ADMIN").build());
+                .password(encoder.encode(password)).roles("ADMIN").build());
     }
 
     @Bean

@@ -43,6 +43,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -118,6 +120,12 @@ class RelayIT {
 
     @Autowired
     KafkaListenerEndpointRegistry listeners;
+
+    @Autowired
+    UserDetailsService adminUsers;
+
+    @Autowired
+    PasswordEncoder adminPasswordEncoder;
 
     @BeforeAll
     static void startWorker() {
@@ -456,6 +464,20 @@ class RelayIT {
         var accepted = publish("k".repeat(200), maxType);
         assertThat(accepted.get("eventType").asText()).isEqualTo(maxType);
         assertThat(accepted.get("deliveryCount").asInt()).isZero();
+    }
+
+    @Test
+    void browserAdminUsesAnEncodedPasswordAndRequiresTheAdminKey() throws Exception {
+        String encoded = adminUsers.loadUserByUsername("admin").getPassword();
+        assertThat(encoded).doesNotContain(ADMIN, "{noop}");
+        assertThat(adminPasswordEncoder.matches(ADMIN, encoded)).isTrue();
+        for (String key : List.of(KEY, ADMIN)) {
+            String basic = Base64.getEncoder().encodeToString(("admin:" + key).getBytes(StandardCharsets.UTF_8));
+            var request = HttpRequest.newBuilder(URI.create(base() + "/admin"))
+                    .header("Authorization", "Basic " + basic).GET().build();
+            assertThat(HTTP.send(request, HttpResponse.BodyHandlers.discarding()).statusCode())
+                    .isEqualTo(key.equals(ADMIN) ? 200 : 401);
+        }
     }
 
     @Test
