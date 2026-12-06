@@ -57,7 +57,7 @@ public class DeliveryQueue {
 
     @Transactional
     public boolean defer(Job job, Duration delay) {
-        if (!transition(job, "PENDING", delay, -1)) {
+        if (transition(job, "PENDING", delay, -1).isEmpty()) {
             return false;
         }
         sql.sql("DELETE FROM attempt WHERE delivery_id = :id AND number = :number")
@@ -68,14 +68,16 @@ public class DeliveryQueue {
     @Transactional
     public Optional<OffsetDateTime> finish(Job job, Outcome outcome, Duration delay, int maxAttempts, int disableAfter) {
         String state = outcome.success() ? "SUCCEEDED" : job.attempts() >= maxAttempts ? "DEAD" : "PENDING";
-        if (!transition(job, state, delay, 0)) {
+        var nextDue = transition(job, state, delay, 0);
+        if (nextDue.isEmpty()) {
             return Optional.empty();
         }
         sql.sql("""
-                UPDATE attempt SET finished_at = clock_timestamp(), response_code = :code, outcome = :outcome
+                UPDATE attempt SET finished_at = :finished, response_code = :code, outcome = :outcome, retry_at = :retry
                 WHERE delivery_id = :id AND number = :number
                 """).param("id", job.id()).param("number", job.attempts()).param("code", outcome.responseCode())
-                .param("outcome", outcome.name()).update();
+                .param("outcome", outcome.name()).param("finished", nextDue.orElseThrow().minus(delay))
+                .param("retry", "PENDING".equals(state) ? nextDue.orElseThrow() : null).update();
         sql.sql("""
                 UPDATE endpoint SET
                     consecutive_failures = CASE WHEN :success THEN 0 ELSE consecutive_failures + 1 END,
@@ -119,15 +121,16 @@ public class DeliveryQueue {
                 """).param("max", maxAttempts).query(Long.class).single();
     }
 
-    private boolean transition(Job job, String state, Duration delay, int attemptDelta) {
+    private Optional<OffsetDateTime> transition(Job job, String state, Duration delay, int attemptDelta) {
         return sql.sql("""
                 UPDATE delivery SET state = :state, lease_token = NULL, lease_until = NULL,
                     attempts = attempts + :delta,
                     due_at = clock_timestamp() + :millis * interval '1 millisecond',
                     completed_at = CASE WHEN :state = 'PENDING' THEN NULL ELSE clock_timestamp() END
-                WHERE id = :id AND lease_token = :token AND lease_until > clock_timestamp()
+                WHERE id = :id AND lease_token = :token AND lease_until > clock_timestamp() RETURNING due_at
                 """).param("state", state).param("millis", delay.toMillis()).param("delta", attemptDelta)
-                .param("id", job.id()).param("token", job.token()).update() == 1;
+                .param("id", job.id()).param("token", job.token())
+                .query((rs, row) -> rs.getObject(1, OffsetDateTime.class)).optional();
     }
 
     private void abandon(UUID id) {

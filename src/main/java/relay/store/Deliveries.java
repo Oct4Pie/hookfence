@@ -28,7 +28,7 @@ public class Deliveries {
                        State state, int attempts, OffsetDateTime createdAt, OffsetDateTime dueAt,
                        OffsetDateTime completedAt) {}
     public record Attempt(int number, Integer responseCode, String outcome, OffsetDateTime startedAt,
-                          OffsetDateTime finishedAt) {}
+                          OffsetDateTime finishedAt, OffsetDateTime retryAt) {}
 
     public List<View> list(String tenant, State state, UUID endpointId, UUID eventId, int limit, int offset) {
         return sql.sql(VIEW + """
@@ -51,7 +51,7 @@ public class Deliveries {
     public List<Attempt> attempts(String tenant, UUID id) {
         get(tenant, id);
         return sql.sql("""
-                SELECT number, response_code, outcome, started_at, finished_at
+                SELECT number, response_code, outcome, started_at, finished_at, retry_at
                 FROM attempt WHERE delivery_id = :id ORDER BY number
                 """).param("id", id).query(Attempt.class).list();
     }

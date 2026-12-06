@@ -1,3 +1,9 @@
 <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0">
-  <!-- Deliberately empty. Builds use public Maven Central without machine-specific servers. -->
+  <mirrors>
+    <mirror>
+      <id>public-central</id>
+      <mirrorOf>*</mirrorOf>
+      <url>https://repo.maven.apache.org/maven2</url>
+    </mirror>
+  </mirrors>
 </settings>
