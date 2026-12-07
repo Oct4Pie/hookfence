@@ -1,35 +1,21 @@
 # Hookfence
 
-Hookfence accepts events through a tenant-scoped API and sends signed webhooks. Operators can inspect attempts and replay terminal deliveries from a browser.
-
-A slow receiver shouldn't hold up the request that produced the event. Saving the event and its delivery jobs in one PostgreSQL transaction lets the API acknowledge it before any receiver is called. Retries reuse the delivery ID so receivers can deduplicate them. [Design](docs/DESIGN.md) · [Receiver contract](docs/API.md#verify-webhooks)
+Hookfence queues signed webhooks in PostgreSQL. Receivers get a stable delivery ID across retries. The admin page shows attempts and can replay finished deliveries.
 
 ![Attempt history showing HTTP 500, a successful retry, and the replay button](docs/media/delivery-attempts.png)
 
 ## Quick start
 
-With Docker Compose and Python 3:
+Run the demo with Docker Compose and Python 3 installed.
 
 ```sh
 scripts/run-demo.sh
 ```
 
-The command publishes an event and prints its receipt, an admin URL, and the cleanup command. Sign in as `admin` with `local-admin-key`.
+Open the printed admin URL and sign in as `admin` with `local-admin-key`.
 
-Run `scripts/test.sh` with Docker, JDK 21, Maven, Python 3, and Node.js. [API](docs/API.md) · [Deployment](docs/DEPLOY.md)
+The [local benchmark](docs/RESULTS.md) delivered all 6,000 events from a 30-second run at 381 ms p95 latency.
 
-## Queue choice
+[API](docs/API.md) · [Design](docs/DESIGN.md) · [Deployment](docs/DEPLOY.md) · [MIT](LICENSE)
 
-PostgreSQL makes enqueue atomic with event acceptance and keeps attempts queryable in SQL. A separate broker isolates queue traffic but needs a bridge from the database commit. Kafka is available for ingress. [Design trade-offs](docs/DESIGN.md)
-
-## Results
-
-The 30-second local run accepted 199.88 events/sec and delivered all 6,000 events. Delivery latency was 34.74 ms p50, 380.76 ms p95, and 550.12 ms p99. [Workload and failure tests](docs/RESULTS.md)
-
-## How it was built
-
-Spring Boot runs the API and workers in separate processes. SQL handles leasing and retry state, and Redis shares endpoint quotas across workers. Integration tests run real services and kill a worker after the receiver records an effect.
-
-## License
-
-[MIT](LICENSE).
+I used AI coding tools. Run `scripts/test.sh` to check that a retry keeps the same delivery ID even if the worker crashes after sending.
